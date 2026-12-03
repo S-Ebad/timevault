@@ -121,6 +121,9 @@ class Repository:
         return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
 
     def _is_excluded(self, directory: Path, path: Path) -> bool:
+        if path.is_relative_to(self.repository):  # never back up the repository itself
+            return True
+
         if not path.is_relative_to(directory):
             return False
 
