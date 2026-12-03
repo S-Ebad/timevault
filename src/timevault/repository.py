@@ -93,7 +93,7 @@ class Repository:
             _ = shutil.copyfile(src, path)
 
     # get a snapshot from an id prefix
-    def get_snapshot(self, id: str):
+    def get_snapshot(self, id: str) -> Snapshot | None:
         if len(id) < 8:
             raise ValueError("id must be at least 8 characters")
 
