@@ -17,6 +17,10 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+class AmbiguousIdError(ValueError):
+    """An id prefix matches more than one snapshot"""
+
+
 class Repository:
     repository: Path
     objects: Path
@@ -46,12 +50,12 @@ class Repository:
         self.temp.mkdir(exist_ok=True)
         self.snapshots.mkdir(exist_ok=True)
 
-    def create_snapshot(self) -> Snapshot:
+    def create_snapshot(self, message: str | None = None) -> Snapshot:
         """Creates and returns a snapshot. It backs up the snapshot before returning it"""
         manifest: dict[str, str] = {}
 
         for src in self.dir.rglob("*"):
-            if src.is_dir() or self._is_excluded(src):
+            if src.is_dir() or self._is_excluded(src) or src.is_symlink():
                 continue
 
             key = digest(src)
@@ -70,8 +74,8 @@ class Repository:
 
             manifest[src.relative_to(self.dir).as_posix()] = key
 
-        snapshot = Snapshot(manifest)
-        _ = snapshot.save(self.snapshots)
+        snapshot = Snapshot(manifest, message=message)
+        _ = snapshot.save(self.snapshots, self.temp)
 
         return snapshot
 
@@ -79,7 +83,7 @@ class Repository:
         if dest.exists() and not dest.is_dir():
             raise NotADirectoryError
 
-        dest.mkdir(exist_ok=True)  # dumps everything to a directory
+        dest.mkdir(exist_ok=True, parents=True)  # dumps everything to a directory
 
         for filename, hash in snapshot.entries.items():
             path = dest / filename
@@ -88,18 +92,37 @@ class Repository:
             path.parent.mkdir(parents=True, exist_ok=True)
             _ = shutil.copyfile(src, path)
 
+    # get a snapshot from an id prefix
+    def get_snapshot(self, id: str):
+        if len(id) < 8:
+            raise ValueError("id must be at least 8 characters")
+
+        snapshots = [
+            snapshot for snapshot in self.list_snapshots() if snapshot.id.startswith(id)
+        ]
+
+        if len(snapshots) > 1:
+            raise AmbiguousIdError(f"id '{id}' matches {len(snapshots)} snapshots")
+
+        if snapshots:
+            return snapshots[0]
+        else:
+            return None
+
     def list_snapshots(self) -> list[Snapshot]:
         snapshots: list[Snapshot] = []
 
         for p in self.snapshots.iterdir():
             snapshot = Snapshot.load(p)
-
             snapshots.append(snapshot)
 
-        return snapshots
+        return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
 
     def _is_excluded(self, path: Path) -> bool:
-        return any(p in path.parts for p in self.exclude)
+        if not path.is_relative_to(self.dir):
+            return False
+
+        return any(p in path.relative_to(self.dir).parts for p in self.exclude)
 
     def add_exclude(self, path: str):
         """Add a relative path to exclude from snapshots"""
