@@ -5,13 +5,16 @@ from uuid import uuid4
 
 from timevault.snapshot import Snapshot
 
+MiB = 1024 * 1024
 
-def digest(path: Path) -> str:
+
+def copy_and_hash(src: Path, dst: Path) -> str:
     h = hashlib.sha256()
 
-    with path.open("rb") as file:
+    with src.open("rb") as src_file, dst.open("wb") as dst_file:
 
-        while chunk := file.read(1048576):
+        while chunk := src_file.read(MiB):
+            _ = dst_file.write(chunk)
             h.update(chunk)
 
     return h.hexdigest()
@@ -28,51 +31,50 @@ class Repository:
 
     snapshots: Path
 
-    dir: Path
     exclude: list[str]  # excluded files/dir
 
-    def __init__(self, directory: Path, repo_name: str | None = None):
-        """Initialize a repository in that directory"""
+    @classmethod
+    def create(cls, path: Path):
+        """Create a repository at `path` and open it"""
+        path.mkdir(exist_ok=True)
 
-        if not directory.is_dir():
-            raise NotADirectoryError
+        repo = cls(path)
+        for folder in (repo.objects, repo.temp, repo.snapshots):
+            folder.mkdir(exist_ok=True)
 
-        self.repository = directory / (repo_name or ".repository")
+        return repo
+
+    def __init__(self, path: Path):
+        """Open an existing repository"""
+        if not path.is_dir():
+            raise FileNotFoundError(f"No repository at {path}")
+
+        self.repository = path.resolve()
         self.objects = self.repository / "objects"
         self.temp = self.repository / "tmp"
         self.snapshots = self.repository / "snapshots"
+        self.exclude = []
 
-        self.dir = directory
-        self.exclude = [self.repository.name]
-
-        self.repository.mkdir(exist_ok=True)
-        self.objects.mkdir(exist_ok=True)
-        self.temp.mkdir(exist_ok=True)
-        self.snapshots.mkdir(exist_ok=True)
-
-    def create_snapshot(self, message: str | None = None) -> Snapshot:
+    def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
         """Creates and returns a snapshot. It backs up the snapshot before returning it"""
+        directory = directory.resolve()
         manifest: dict[str, str] = {}
 
-        for src in self.dir.rglob("*"):
-            if src.is_dir() or self._is_excluded(src) or src.is_symlink():
+        for src in directory.rglob("*"):
+            if src.is_dir() or self._is_excluded(src, directory) or src.is_symlink():
                 continue
 
-            key = digest(src)
-            target = self.objects / key
+            dst = self.temp / uuid4().hex
+            try:
+                key = copy_and_hash(src, dst)
+                target = self.objects / key
 
-            if not target.exists():
-
-                dst = self.temp / uuid4().hex
-
-                try:
-                    _ = shutil.copyfile(src, dst)
+                if not target.exists():
                     _ = dst.replace(target)
+            finally:
+                dst.unlink(missing_ok=True)
 
-                finally:
-                    dst.unlink(missing_ok=True)
-
-            manifest[src.relative_to(self.dir).as_posix()] = key
+            manifest[src.relative_to(directory).as_posix()] = key
 
         snapshot = Snapshot(manifest, message=message)
         _ = snapshot.save(self.snapshots, self.temp)
@@ -118,11 +120,11 @@ class Repository:
 
         return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
 
-    def _is_excluded(self, path: Path) -> bool:
-        if not path.is_relative_to(self.dir):
+    def _is_excluded(self, directory: Path, path: Path) -> bool:
+        if not path.is_relative_to(directory):
             return False
 
-        return any(p in path.relative_to(self.dir).parts for p in self.exclude)
+        return any(p in path.relative_to(directory).parts for p in self.exclude)
 
     def add_exclude(self, path: str):
         """Add a relative path to exclude from snapshots"""
