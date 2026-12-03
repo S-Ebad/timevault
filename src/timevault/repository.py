@@ -61,7 +61,7 @@ class Repository:
         manifest: dict[str, str] = {}
 
         for src in directory.rglob("*"):
-            if src.is_dir() or self._is_excluded(src, directory) or src.is_symlink():
+            if src.is_dir() or self._is_excluded(directory, src) or src.is_symlink():
                 continue
 
             dst = self.temp / uuid4().hex
