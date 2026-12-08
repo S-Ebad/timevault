@@ -7,7 +7,9 @@ authors = [
     { name = "S-Ebad", email = "saidebad4@duck.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "cyclopts>=5.7.3",
+]
 
 [project.scripts]
 timevault = "timevault.__main__:main"
