@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
+from timevault.errors import AmbiguousIdError
 from timevault.snapshot import Snapshot
 
 MiB = 1024 * 1024
@@ -18,10 +19,6 @@ def copy_and_hash(src: Path, dst: Path) -> str:
             h.update(chunk)
 
     return h.hexdigest()
-
-
-class AmbiguousIdError(ValueError):
-    """An id prefix matches more than one snapshot"""
 
 
 class Repository:
