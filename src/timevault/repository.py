@@ -1,7 +1,7 @@
 import hashlib
 import shutil
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
 
@@ -127,16 +127,25 @@ class Repository:
 
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
         if dest.exists() and not dest.is_dir():
-            raise NotADirectoryError
+            raise NotADirectoryError(f"{dest} is not a directory")
 
-        dest.mkdir(exist_ok=True, parents=True)  # dumps everything to a directory
+        created: set[Path] = set()
 
-        for filename, hash in snapshot.entries.items():
-            path = dest / filename
-            src = self._objects / hash
+        for filename, key in snapshot.entries.items():
+            rel = PurePosixPath(filename)
 
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _ = shutil.copyfile(src, path)
+            # paths like "/etc/hosts" or "../../.bashrc" leave the directory and shouldn't be copied.
+            # This could be due to corruption or user error
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"Unsafe path in snapshot: {filename!r}")
+
+            path = dest / rel
+
+            if path.parent not in created:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                created.add(path.parent)
+
+            _ = shutil.copyfile(self._objects / key, path)
 
     # get a snapshot from an id prefix
     def get_snapshot(self, id: str) -> Snapshot | None:
