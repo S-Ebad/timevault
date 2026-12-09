@@ -6,6 +6,7 @@ from typing import Self
 from uuid import uuid4
 
 from timevault.errors import AmbiguousIdError
+from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 
 MiB = 1024 * 1024
@@ -101,6 +102,9 @@ class Repository:
         if errors:
             raise ExceptionGroup(f"couldn't read {len(errors)} path(s)", errors)
 
+        # make all new object names durable before a snapshot refers to them
+        fsync_dir(self._objects)
+
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
         return snapshot
@@ -113,6 +117,7 @@ class Repository:
             key = copy_and_hash(src, dst)
             target = self._objects / key
             if not target.exists():
+                fsync_file(dst)
                 _ = dst.replace(target)
 
         finally:

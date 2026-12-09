@@ -1,11 +1,14 @@
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Self, TypedDict, cast, override
+
+from timevault.fs import fsync_dir
 
 
 class SnapshotData(TypedDict):
@@ -85,8 +88,11 @@ class Snapshot:
 
         with tmp.open("w", encoding="utf-8") as file:
             json.dump(data, file, separators=(",", ":"))
+            file.flush()
+            os.fsync(file.fileno())
 
         _ = tmp.replace(path)  # atomic: never leaves a half-written snapshot
+        fsync_dir(directory)
 
     @override
     def __repr__(self):
