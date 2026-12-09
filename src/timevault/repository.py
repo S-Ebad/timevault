@@ -1,5 +1,6 @@
 import hashlib
 import stat
+from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -183,26 +184,17 @@ class Repository:
         if len(id) < 8:
             raise ValueError("id must be at least 8 characters")
 
-        snapshots = [
-            snapshot for snapshot in self.list_snapshots() if snapshot.id.startswith(id)
-        ]
+        matches = [p for p in self._snapshots.iterdir() if p.name.startswith(id)]
+        if len(matches) > 1:
+            raise AmbiguousIdError(f"id '{id}' matches {len(matches)} snapshots")
 
-        if len(snapshots) > 1:
-            raise AmbiguousIdError(f"id '{id}' matches {len(snapshots)} snapshots")
-
-        if snapshots:
-            return snapshots[0]
-        else:
-            return None
+        return Snapshot.load(matches[0]) if matches else None
 
     def list_snapshots(self) -> list[Snapshot]:
-        snapshots: list[Snapshot] = []
-
-        for p in self._snapshots.iterdir():
-            snapshot = Snapshot.load(p)
-            snapshots.append(snapshot)
-
-        return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
+        return sorted(
+            map(Snapshot.load, self._snapshots.iterdir()),
+            key=attrgetter("created_at"),
+        )
 
     def exclude(self, *names: str) -> None:
         """Exclude any file or directory with these exact names, at any depth (e.g. ".git")"""
