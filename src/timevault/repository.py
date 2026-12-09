@@ -11,11 +11,22 @@ MiB = 1024 * 1024
 
 
 def copy_and_hash(src: Path, dst: Path) -> str:
+    """Copy `src` to `dst` and return the SHA-256 hex digest of its contents.
+
+    Reads and writes in chunks, so large files aren't loaded into memory.
+    `dst` is created or overwritten. It is not fsynced, so the caller must
+    sync it before relying on it after a crash.
+    """
+
     h = hashlib.sha256()
+    buf = bytearray(MiB)
+    view = memoryview(buf)
 
     with src.open("rb") as src_file, dst.open("wb") as dst_file:
+        # re use 1MiB buffer rather than allocating a new 1MiB bytes object
+        while n := src_file.readinto(buf):
+            chunk = view[:n]
 
-        while chunk := src_file.read(MiB):
             _ = dst_file.write(chunk)
             h.update(chunk)
 
