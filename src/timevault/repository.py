@@ -38,7 +38,7 @@ class Repository:
     _objects: Path
     _temp: Path
     _snapshots: Path
-    exclude: list[str]  # excluded files/dir
+    _exclude: set[str]  # excluded files/dir
 
     @classmethod
     def create(cls, path: Path) -> Self:
@@ -60,7 +60,7 @@ class Repository:
         self._objects = self._path / "objects"
         self._temp = self._path / "tmp"
         self._snapshots = self._path / "snapshots"
-        self.exclude = []
+        self._exclude = set()
 
     @property
     def path(self) -> Path:
@@ -71,11 +71,20 @@ class Repository:
         directory = directory.resolve()
         manifest: dict[str, str] = {}
 
-        for src in directory.rglob("*"):
-            if src.is_dir() or self._is_excluded(directory, src) or src.is_symlink():
-                continue
+        for root, dirs, files in directory.walk():
+            dirs[:] = [
+                d for d in dirs if d not in self._exclude and root / d != self._path
+            ]
 
-            manifest[src.relative_to(directory).as_posix()] = self._store(src)
+            prefix = root.relative_to(directory)
+
+            for name in files:
+                src = root / name
+
+                if name in self._exclude or src.is_symlink():
+                    continue
+
+                manifest[(prefix / name).as_posix()] = self._store(src)
 
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
@@ -135,19 +144,6 @@ class Repository:
 
         return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
 
-    def _is_excluded(self, directory: Path, path: Path) -> bool:
-        if path.is_relative_to(self._path):  # never back up the repository itself
-            return True
-
-        if not path.is_relative_to(directory):
-            return False
-
-        return any(p in path.relative_to(directory).parts for p in self.exclude)
-
-    def add_exclude(self, path: str):
-        """Add a relative path to exclude from snapshots"""
-        self.exclude.append(path)
-
-    def add_excludes(self, paths: list[str]):
-        """Add relative paths to exclude from snapshots"""
-        self.exclude.extend(paths)
+    def exclude(self, *names: str) -> None:
+        """Exclude any file or directory with these exact names, at any depth (e.g. ".git")"""
+        self._exclude.update(names)
