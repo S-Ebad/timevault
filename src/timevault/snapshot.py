@@ -1,42 +1,56 @@
 import hashlib
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Self, TypedDict, cast, override
 
 
 class SnapshotData(TypedDict):
     id: str
     created_at: str
-    entries: dict[str, str]
+    entries: Mapping[str, str]
     message: str | None
 
 
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     """A point-in-time view of a directory: which path held which object."""
 
     id: str
     created_at: datetime
-    entries: dict[str, str]  # relative posix path -> object hash
+    entries: Mapping[str, str] = field(hash=False)  # relative posix path -> object hash
     message: str | None
 
-    def __init__(
-        self,
-        entries: dict[str, str],
-        message: str | None = None,
-        created_at: datetime | None = None,
-        id: str | None = None,
-    ):
+    @classmethod
+    def create(cls, entries: Mapping[str, str], message: str | None = None) -> Self:
+        """Make a new snapshot, stamped with the current time and its computed id."""
 
-        self.created_at = created_at or datetime.now(UTC)
-        self.entries = entries
-        self.message = message
-        self.id = id or self._create_id(self.entries, self.created_at, self.message)
+        created_at = datetime.now(UTC)
+        entries = MappingProxyType(dict(entries))  # read-only copy
+
+        return cls(
+            cls._create_id(entries, created_at, message), created_at, entries, message
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Read a snapshot previously written by `save`."""
+        data: SnapshotData = cast(SnapshotData, json.loads(path.read_text()))
+
+        return cls(
+            entries=MappingProxyType(data["entries"]),
+            created_at=datetime.fromisoformat(data["created_at"]),
+            id=data["id"],
+            message=data["message"],
+        )
 
     # creates a SHA-256 hash of entries + created_at + (optionally) message
     @staticmethod
     def _create_id(
-        entries: dict[str, str], created_at: datetime, message: str | None
+        entries: Mapping[str, str], created_at: datetime, message: str | None
     ) -> str:
         h = hashlib.sha256()
 
@@ -57,34 +71,22 @@ class Snapshot:
 
         return h.hexdigest()
 
-    def save(self, directory: Path, tmp_dir: Path) -> Path:
-        """Write the snapshot to `directory/<id>.json` and return its path."""
+    def save(self, directory: Path, tmp_dir: Path) -> None:
+        """Write the snapshot to `directory/<id>.json`"""
         path = directory / f"{self.id}.json"
         tmp = tmp_dir / f"{self.id}.tmp"
 
         data: SnapshotData = {
             "id": self.id,
             "created_at": self.created_at.isoformat(),
-            "entries": self.entries,
+            "entries": dict(self.entries),  # MappingProxyType isn't JSON-serializable
             "message": self.message,
         }
 
-        _ = tmp.write_text(json.dumps(data, indent=4))
+        with tmp.open("w", encoding="utf-8") as file:
+            json.dump(data, file, separators=(",", ":"))
+
         _ = tmp.replace(path)  # atomic: never leaves a half-written snapshot
-
-        return path
-
-    @classmethod
-    def load(cls, path: Path) -> Self:
-        """Read a snapshot previously written by `save`."""
-        data: SnapshotData = cast(SnapshotData, json.loads(path.read_text()))
-
-        return cls(
-            entries=data["entries"],
-            created_at=datetime.fromisoformat(data["created_at"]),
-            id=data["id"],
-            message=data["message"],
-        )
 
     @override
     def __repr__(self):

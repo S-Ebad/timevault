@@ -73,9 +73,8 @@ class Repository:
 
             manifest[src.relative_to(directory).as_posix()] = key
 
-        snapshot = Snapshot(manifest, message=message)
-        _ = snapshot.save(self.snapshots, self.temp)
-
+        snapshot = Snapshot.create(manifest, message=message)
+        snapshot.save(self.snapshots, self.temp)
         return snapshot
 
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
