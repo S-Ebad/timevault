@@ -1,5 +1,6 @@
 import hashlib
 import shutil
+import stat
 from pathlib import Path
 from typing import Self
 from uuid import uuid4
@@ -71,6 +72,8 @@ class Repository:
         directory = directory.resolve()
         manifest: dict[str, str] = {}
 
+        errors: list[OSError] = []
+
         for root, dirs, files in directory.walk():
             dirs[:] = [
                 d for d in dirs if d not in self._exclude and root / d != self._path
@@ -79,12 +82,24 @@ class Repository:
             prefix = root.relative_to(directory)
 
             for name in files:
-                src = root / name
-
-                if name in self._exclude or src.is_symlink():
+                if name in self._exclude:  # excluded
                     continue
 
-                manifest[(prefix / name).as_posix()] = self._store(src)
+                src = root / name
+
+                try:
+                    st = src.lstat()
+
+                    if not stat.S_ISREG(st.st_mode):
+                        # skips symlinks, FIFOs, sockets, devices
+                        continue
+
+                    manifest[(prefix / name).as_posix()] = self._store(src)
+                except OSError as e:
+                    errors.append(e)
+
+        if errors:
+            raise ExceptionGroup(f"couldn't read {len(errors)} path(s)", errors)
 
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
