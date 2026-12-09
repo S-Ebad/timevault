@@ -1,6 +1,7 @@
 import hashlib
 import shutil
 from pathlib import Path
+from typing import Self
 from uuid import uuid4
 
 from timevault.errors import AmbiguousIdError
@@ -22,21 +23,19 @@ def copy_and_hash(src: Path, dst: Path) -> str:
 
 
 class Repository:
-    repository: Path
-    objects: Path
-    temp: Path
-
-    snapshots: Path
-
+    _path: Path
+    _objects: Path
+    _temp: Path
+    _snapshots: Path
     exclude: list[str]  # excluded files/dir
 
     @classmethod
-    def create(cls, path: Path):
+    def create(cls, path: Path) -> Self:
         """Create a repository at `path` and open it"""
         path.mkdir(exist_ok=True)
 
         repo = cls(path)
-        for folder in (repo.objects, repo.temp, repo.snapshots):
+        for folder in (repo._objects, repo._temp, repo._snapshots):
             folder.mkdir(exist_ok=True)
 
         return repo
@@ -46,11 +45,15 @@ class Repository:
         if not path.is_dir():
             raise FileNotFoundError(f"No repository at {path}")
 
-        self.repository = path.resolve()
-        self.objects = self.repository / "objects"
-        self.temp = self.repository / "tmp"
-        self.snapshots = self.repository / "snapshots"
+        self._path = path.resolve()
+        self._objects = self._path / "objects"
+        self._temp = self._path / "tmp"
+        self._snapshots = self._path / "snapshots"
         self.exclude = []
+
+    @property
+    def path(self) -> Path:
+        return self._path
 
     def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
         """Creates and returns a snapshot. It backs up the snapshot before returning it"""
@@ -61,10 +64,10 @@ class Repository:
             if src.is_dir() or self._is_excluded(directory, src) or src.is_symlink():
                 continue
 
-            dst = self.temp / uuid4().hex
+            dst = self._temp / uuid4().hex
             try:
                 key = copy_and_hash(src, dst)
-                target = self.objects / key
+                target = self._objects / key
 
                 if not target.exists():
                     _ = dst.replace(target)
@@ -74,7 +77,7 @@ class Repository:
             manifest[src.relative_to(directory).as_posix()] = key
 
         snapshot = Snapshot.create(manifest, message=message)
-        snapshot.save(self.snapshots, self.temp)
+        snapshot.save(self._snapshots, self._temp)
         return snapshot
 
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
@@ -85,7 +88,7 @@ class Repository:
 
         for filename, hash in snapshot.entries.items():
             path = dest / filename
-            src = self.objects / hash
+            src = self._objects / hash
 
             path.parent.mkdir(parents=True, exist_ok=True)
             _ = shutil.copyfile(src, path)
@@ -110,14 +113,14 @@ class Repository:
     def list_snapshots(self) -> list[Snapshot]:
         snapshots: list[Snapshot] = []
 
-        for p in self.snapshots.iterdir():
+        for p in self._snapshots.iterdir():
             snapshot = Snapshot.load(p)
             snapshots.append(snapshot)
 
         return sorted(snapshots, key=lambda snapshot: snapshot.created_at)
 
     def _is_excluded(self, directory: Path, path: Path) -> bool:
-        if path.is_relative_to(self.repository):  # never back up the repository itself
+        if path.is_relative_to(self._path):  # never back up the repository itself
             return True
 
         if not path.is_relative_to(directory):

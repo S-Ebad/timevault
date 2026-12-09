@@ -21,7 +21,7 @@ def init(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
         raise RepositoryExistsError(repo_dir)
 
     repo = Repository.create(repo_dir)
-    print(f"Repository initialized at {repo.repository}")
+    print(f"Repository initialized at {repo.path}")
 
 
 @app.command
