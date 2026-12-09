@@ -64,21 +64,26 @@ class Repository:
             if src.is_dir() or self._is_excluded(directory, src) or src.is_symlink():
                 continue
 
-            dst = self._temp / uuid4().hex
-            try:
-                key = copy_and_hash(src, dst)
-                target = self._objects / key
-
-                if not target.exists():
-                    _ = dst.replace(target)
-            finally:
-                dst.unlink(missing_ok=True)
-
-            manifest[src.relative_to(directory).as_posix()] = key
+            manifest[src.relative_to(directory).as_posix()] = self._store(src)
 
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
         return snapshot
+
+    def _store(self, src: Path) -> str:
+        """Copy src into the object store and return its content hash"""
+        dst = self._temp / uuid4().hex
+
+        try:
+            key = copy_and_hash(src, dst)
+            target = self._objects / key
+            if not target.exists():
+                _ = dst.replace(target)
+
+        finally:
+            dst.unlink(missing_ok=True)
+
+        return key
 
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
         if dest.exists() and not dest.is_dir():
