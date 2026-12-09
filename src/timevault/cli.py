@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -63,5 +64,7 @@ def restore(id: str, dest: Path, /, *, repo_dir: RepoPath = DEFAULT_REPO) -> Non
     snapshot = repo.get_snapshot(id)
     if snapshot is None:
         print(f"No snapshot with id: {id}")
+
+        sys.exit(1)
     else:
         repo.restore(snapshot, dest)
