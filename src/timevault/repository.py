@@ -1,11 +1,10 @@
 import hashlib
-import shutil
 import stat
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
 
-from timevault.errors import AmbiguousIdError
+from timevault.errors import AmbiguousIdError, CorruptObjectError
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 
@@ -142,10 +141,42 @@ class Repository:
             path = dest / rel
 
             if path.parent not in created:
+
                 path.parent.mkdir(parents=True, exist_ok=True)
                 created.add(path.parent)
 
-            _ = shutil.copyfile(self._objects / key, path)
+            self._restore_object(key, path)
+
+    def _restore_object(self, key: str, path: Path) -> None:
+        """Copy object `key` to `path`, but only if its contents still match its hash."""
+        tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            if copy_and_hash(self._objects / key, tmp) != key:
+                raise CorruptObjectError(f"object {key} is corrupt")
+
+            _ = tmp.replace(path)
+
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def verify(self, snapshot: Snapshot | None = None) -> list[str]:
+        """Return the hashes of missing or damaged objects in `snapshot` (or all snapshots)."""
+        snapshots = [snapshot] if snapshot else self.list_snapshots()
+        keys = {key for s in snapshots for key in s.entries.values()}
+
+        bad: list[str] = []
+        for key in sorted(keys):
+
+            try:
+                with (self._objects / key).open("rb") as f:
+
+                    if hashlib.file_digest(f, "sha256").hexdigest() != key:
+                        bad.append(key)
+
+            except FileNotFoundError:
+                bad.append(key)
+
+        return bad
 
     # get a snapshot from an id prefix
     def get_snapshot(self, id: str) -> Snapshot | None:

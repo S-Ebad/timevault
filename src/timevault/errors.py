@@ -13,3 +13,7 @@ class RepositoryExistsError(FileExistsError):
     def __init__(self, path: Path) -> None:
         super().__init__(f"Cannot initialize a repository at {path}: it already exists")
         self.path = path
+
+
+class CorruptObjectError(Exception):
+    """An object in the repository is missing or its contents don't match its hash."""
