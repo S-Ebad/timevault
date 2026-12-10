@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import stat
+from collections import defaultdict
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Self
@@ -220,22 +221,29 @@ class Repository:
 
         return latest
 
-    def verify(self, snapshot: Snapshot | None = None) -> list[str]:
-        """Return the hashes of missing or damaged objects in `snapshot` (or all snapshots)."""
-        snapshots = [snapshot] if snapshot else self.list_snapshots()
-        keys = {key for s in snapshots for key in s.entries.values()}
+    def verify(self, snapshot: Snapshot | None = None) -> dict[str, list[str]]:
+        """Map each missing or damaged object's hash to the paths that use it.
 
-        bad: list[str] = []
-        for key in sorted(keys):
+        An empty dict means every object checked out.
+        """
+        snapshots = [snapshot] if snapshot is not None else self.list_snapshots()
 
+        users: defaultdict[str, set[str]] = defaultdict(set)
+        for s in snapshots:
+            for path, key in s.entries.items():
+                users[key].add(path)
+
+        bad: dict[str, list[str]] = {}
+        for key in sorted(users):
             try:
                 with (self._objects / key).open("rb") as f:
+                    ok = hashlib.file_digest(f, "sha256").hexdigest() == key
 
-                    if hashlib.file_digest(f, "sha256").hexdigest() != key:
-                        bad.append(key)
+            except OSError:
+                ok = False
 
-            except FileNotFoundError:
-                bad.append(key)
+            if not ok:
+                bad[key] = sorted(users[key])
 
         return bad
 

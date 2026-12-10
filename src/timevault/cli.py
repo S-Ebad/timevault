@@ -14,9 +14,15 @@ restore_app = cyclopts.App(name="restore", help="Restore a snapshot into a direc
 _ = app.command(restore_app)
 
 
+def _validate_id(_type: type, value: str | None) -> None:
+    if value is not None and not Repository.is_valid_id(value):
+        raise ValueError("must be 8-64 lowercase hex characters")
+
+
 type RepoPath = Annotated[
     Path, cyclopts.Parameter(name=["--repo", "-r"], env_var="TIMEVAULT_REPO")
 ]
+type SnapshotId = Annotated[str, cyclopts.Parameter(validator=_validate_id)]
 
 
 @app.command
@@ -55,6 +61,33 @@ def list_snapshots(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
             # for now, it uses snapshot's __repr__
             # will change soon
             print(repr(snapshot))
+
+
+@app.command
+def verify(id: SnapshotId | None = None, *, repo_dir: RepoPath = DEFAULT_REPO) -> None:
+    repo = Repository(repo_dir)
+
+    snapshot = None
+    if id is not None:
+        snapshot = repo.get_snapshot(id)
+
+        if snapshot is None:
+            print(f"No snapshot with id: {id}", file=sys.stderr)
+            sys.exit(1)
+
+    target = f"snapshot {snapshot.id[:8]}" if snapshot is not None else "all snapshots"
+    bad = repo.verify(snapshot)
+
+    if not bad:
+        print(f"Verified {target}: all objects OK")
+        return
+
+    print(f"Verified {target}: missing or damaged objects found", file=sys.stderr)
+    for key, paths in bad.items():
+        for path in paths:
+            print(f"  {path}  (object {key[:8]})", file=sys.stderr)
+
+    sys.exit(1)
 
 
 def _restore(repo: Repository, snapshot: Snapshot, dest: Path) -> None:
