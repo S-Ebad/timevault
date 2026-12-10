@@ -175,7 +175,6 @@ class Repository:
             path = dest / rel
 
             if path.parent not in created:
-
                 path.parent.mkdir(parents=True, exist_ok=True)
                 created.add(path.parent)
 

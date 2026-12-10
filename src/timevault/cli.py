@@ -23,6 +23,8 @@ type RepoPath = Annotated[
     Path, cyclopts.Parameter(name=["--repo", "-r"], env_var="TIMEVAULT_REPO")
 ]
 type SnapshotId = Annotated[str, cyclopts.Parameter(validator=_validate_id)]
+type SnapshotMessage = Annotated[str, cyclopts.Parameter(name=["--message", "-m"])]
+type Excludes = Annotated[tuple[str, ...], cyclopts.Parameter(name=["--exclude", "-e"])]
 
 
 @app.command
@@ -35,10 +37,13 @@ def init(repo_dir: RepoPath = DEFAULT_REPO) -> None:
 def backup(
     src: Path = Path("."),  # pyright: ignore[reportCallInDefaultInitializer]
     *,
-    message: Annotated[str | None, cyclopts.Parameter(name=["--message", "-m"])] = None,
+    message: SnapshotMessage | None = None,
+    exclude: Excludes = (),
     repo_dir: RepoPath = DEFAULT_REPO,
 ) -> None:
     repo = Repository(repo_dir)
+    repo.exclude(*exclude)
+
     snapshot = repo.create_snapshot(
         src,
         message=message,
