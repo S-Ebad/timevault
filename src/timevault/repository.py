@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import stat
 from operator import attrgetter
@@ -47,6 +48,8 @@ class Repository:
     _snapshots: Path
     _exclude: set[str]  # excluded files/dir
 
+    _latest: Path  # HEAD
+
     @staticmethod
     def _is_repo(path: Path) -> bool:
         return (path / _VERSION_FILE).is_file()
@@ -78,6 +81,7 @@ class Repository:
         self._objects = self._path / "objects"
         self._temp = self._path / "tmp"
         self._snapshots = self._path / "snapshots"
+        self._latest = self._path / "LATEST"
         self._exclude = set()
 
         for folder in (self._objects, self._temp, self._snapshots):
@@ -134,6 +138,7 @@ class Repository:
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
 
+        self._set_latest(snapshot.id)
         return snapshot
 
     def _store(self, src: Path) -> str:
@@ -187,6 +192,34 @@ class Repository:
         finally:
             tmp.unlink(missing_ok=True)
 
+    def _set_latest(self, snapshot_id: str) -> None:
+        tmp = self._temp / "LATEST.tmp"
+
+        with tmp.open("w") as f:
+            _ = f.write(snapshot_id)
+            f.flush()
+            os.fsync(f.fileno())
+
+        _ = tmp.replace(self._latest)
+        fsync_dir(self._path)
+
+    def _rebuild_latest(self) -> Snapshot | None:
+        """Slow path for repos created before LATEST existed."""
+        latest = max(
+            map(Snapshot.load, self._snapshots.iterdir()),
+            key=attrgetter("created_at"),
+            default=None,
+        )
+
+        if latest is not None:
+            self._set_latest(latest.id)
+        else:
+            # a repo with no snapshots and a stale LATEST will always call "_rebuild_latest".
+            # So get rid of the stale LATEST
+            self._latest.unlink(missing_ok=True)
+
+        return latest
+
     def verify(self, snapshot: Snapshot | None = None) -> list[str]:
         """Return the hashes of missing or damaged objects in `snapshot` (or all snapshots)."""
         snapshots = [snapshot] if snapshot else self.list_snapshots()
@@ -220,6 +253,19 @@ class Repository:
             raise errors.AmbiguousIdError(f"id '{id}' matches {len(matches)} snapshots")
 
         return Snapshot.load(matches[0]) if matches else None
+
+    def latest_snapshot(self) -> Snapshot | None:
+        """Gets the latest snapshot
+
+        Returns Snapshot or None if there are no snapshots"""
+        try:
+            snapshot_id = self._latest.read_text().strip()
+
+            return Snapshot.load(
+                self._snapshots / f"{snapshot_id}.json"
+            )  # if it is stale, it'll throw FileNotFoundError, then _rebuild_latest will be called
+        except FileNotFoundError:
+            return self._rebuild_latest()
 
     def list_snapshots(self) -> list[Snapshot]:
         return sorted(

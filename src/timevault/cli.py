@@ -5,9 +5,14 @@ from typing import Annotated
 import cyclopts
 
 from timevault.repository import Repository
+from timevault.snapshot import Snapshot
 
 app = cyclopts.App()
 DEFAULT_REPO = Path(".repo")
+
+restore_app = cyclopts.App(name="restore", help="Restore a snapshot into a directory.")
+_ = app.command(restore_app)
+
 
 type RepoPath = Annotated[
     Path, cyclopts.Parameter(name=["--repo", "-r"], env_var="TIMEVAULT_REPO")
@@ -52,14 +57,33 @@ def list_snapshots(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
             print(repr(snapshot))
 
 
-@app.command
+def _restore(repo: Repository, snapshot: Snapshot, dest: Path) -> None:
+    repo.restore(snapshot, dest)
+    count = len(snapshot.entries)
+    files = f"{count} file(s)"
+
+    print(f"Restored snapshot {snapshot.id[:8]} ({files} to {dest})")
+
+
+@restore_app.default
 def restore(id: str, dest: Path, /, *, repo_dir: RepoPath = DEFAULT_REPO) -> None:
     repo = Repository(repo_dir)
-
     snapshot = repo.get_snapshot(id)
-    if snapshot is None:
-        print(f"No snapshot with id: {id}")
 
+    if snapshot is None:
+        print(f"No snapshot with id: {id}", file=sys.stderr)
         sys.exit(1)
-    else:
-        repo.restore(snapshot, dest)
+
+    _restore(repo, snapshot, dest)
+
+
+@restore_app.command(name="latest")
+def restore_latest(dest: Path, /, *, repo_dir: RepoPath = DEFAULT_REPO) -> None:
+    repo = Repository(repo_dir)
+    snapshot = repo.latest_snapshot()
+
+    if snapshot is None:
+        print("No snapshots", file=sys.stderr)
+        sys.exit(1)
+
+    _restore(repo, snapshot, dest)
