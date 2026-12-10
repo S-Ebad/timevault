@@ -4,7 +4,6 @@ from typing import Annotated
 
 import cyclopts
 
-from timevault.errors import RepositoryExistsError
 from timevault.repository import Repository
 
 app = cyclopts.App()
@@ -16,11 +15,7 @@ type RepoPath = Annotated[
 
 
 @app.command
-def init(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
-    if repo_dir.exists():
-        # an already initialized repository will throw an error for now
-        raise RepositoryExistsError(repo_dir)
-
+def init(repo_dir: RepoPath = DEFAULT_REPO) -> None:
     repo = Repository.create(repo_dir)
     print(f"Repository initialized at {repo.path}")
 

@@ -53,6 +53,16 @@ class RepositoryNotFoundError(TimevaultError, FileNotFoundError):
         self.path = path
 
 
+class RepositoryNotEmptyError(TimevaultError, FileExistsError):
+    """A repository can't be initialized at a path that holds other files"""
+
+    path: Path
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Cannot initialize a repository at {path}: it is not empty")
+        self.path = path
+
+
 class RepositoryExistsError(TimevaultError, FileExistsError):
     """A repository already exists at the given path"""
 

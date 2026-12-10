@@ -13,6 +13,9 @@ from timevault.snapshot import Snapshot
 MiB = 1024 * 1024
 _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
+_VERSION_FILE = "VERSION"
+_FORMAT_VERSION = 1
+
 
 def copy_and_hash(src: Path, dst: Path) -> str:
     """Copy `src` to `dst` and return the SHA-256 hex digest of its contents.
@@ -44,20 +47,31 @@ class Repository:
     _snapshots: Path
     _exclude: set[str]  # excluded files/dir
 
+    @staticmethod
+    def _is_repo(path: Path) -> bool:
+        return (path / _VERSION_FILE).is_file()
+
     @classmethod
     def create(cls, path: Path) -> Self:
         """Create a repository at `path` and open it"""
+        if cls._is_repo(path):
+            raise errors.RepositoryExistsError(path)
+
+        if path.exists() and (not path.is_dir() or any(path.iterdir())):
+            raise errors.RepositoryNotEmptyError(path)
+
         path.mkdir(exist_ok=True)
+        marker = path / _VERSION_FILE
 
-        repo = cls(path)
-        for folder in (repo._objects, repo._temp, repo._snapshots):
-            folder.mkdir(exist_ok=True)
+        _ = marker.write_text(f"{_FORMAT_VERSION}\n")
+        fsync_file(marker)
+        fsync_dir(path)
 
-        return repo
+        return cls(path)
 
     def __init__(self, path: Path):
         """Open an existing repository"""
-        if not path.is_dir():
+        if not self._is_repo(path):
             raise errors.RepositoryNotFoundError(path)
 
         self._path = path.resolve()
@@ -65,6 +79,9 @@ class Repository:
         self._temp = self._path / "tmp"
         self._snapshots = self._path / "snapshots"
         self._exclude = set()
+
+        for folder in (self._objects, self._temp, self._snapshots):
+            folder.mkdir(exist_ok=True)
 
     @property
     def path(self) -> Path:
