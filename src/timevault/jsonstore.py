@@ -89,7 +89,7 @@ class JsonSnapshotStore:
             os.fsync(f.fileno())
 
         _ = tmp.replace(self._latest)
-        fsync_dir(self._snapshots.parent)
+        fsync_dir(self._latest.parent)
 
     def _rebuild_latest(self) -> Snapshot | None:
         """Slow path for repos created before LATEST existed."""
