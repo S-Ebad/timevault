@@ -72,6 +72,12 @@ class Repository:
 
     def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
         """Creates and returns a snapshot. It backs up the snapshot before returning it"""
+        if not directory.exists():
+            raise errors.SourceNotFoundError(directory)
+
+        if not directory.is_dir():
+            raise errors.SourceNotADirectoryError(directory)
+
         directory = directory.resolve()
         manifest: dict[str, str] = {}
 

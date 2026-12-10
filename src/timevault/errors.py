@@ -63,5 +63,25 @@ class RepositoryExistsError(TimevaultError, FileExistsError):
         self.path = path
 
 
+class SourceNotFoundError(TimevaultError, FileNotFoundError):
+    """The folder to back up doesn't exist"""
+
+    path: Path
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Cannot back up {path}: it doesn't exist")
+        self.path = path
+
+
+class SourceNotADirectoryError(TimevaultError, NotADirectoryError):
+    """The path to back up isn't a directory"""
+
+    path: Path
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Cannot back up {path}: it is not a directory")
+        self.path = path
+
+
 class CorruptObjectError(TimevaultError, Exception):
     """An object in the repository is missing or its contents don't match its hash."""
