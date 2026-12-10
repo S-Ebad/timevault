@@ -1,15 +1,17 @@
 import hashlib
+import re
 import stat
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
 
-from timevault.errors import AmbiguousIdError, CorruptObjectError
+from timevault import errors
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 
 MiB = 1024 * 1024
+_ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
 
 def copy_and_hash(src: Path, dst: Path) -> str:
@@ -56,7 +58,7 @@ class Repository:
     def __init__(self, path: Path):
         """Open an existing repository"""
         if not path.is_dir():
-            raise FileNotFoundError(f"No repository at {path}")
+            raise errors.RepositoryNotFoundError(path)
 
         self._path = path.resolve()
         self._objects = self._path / "objects"
@@ -73,13 +75,12 @@ class Repository:
         directory = directory.resolve()
         manifest: dict[str, str] = {}
 
-        errors: list[OSError] = []
+        unreadable_errors: list[OSError] = []
 
         for root, dirs, files in directory.walk():
             dirs[:] = [
                 d for d in dirs if d not in self._exclude and root / d != self._path
             ]
-
             prefix = root.relative_to(directory)
 
             for name in files:
@@ -97,16 +98,19 @@ class Repository:
 
                     manifest[(prefix / name).as_posix()] = self._store(src)
                 except OSError as e:
-                    errors.append(e)
+                    unreadable_errors.append(e)
 
-        if errors:
-            raise ExceptionGroup(f"couldn't read {len(errors)} path(s)", errors)
+        if unreadable_errors:
+            raise errors.UnreadableFilesError(
+                f"couldn't read {len(unreadable_errors)} path(s)", unreadable_errors
+            )
 
         # make all new object names durable before a snapshot refers to them
         fsync_dir(self._objects)
 
         snapshot = Snapshot.create(manifest, message=message)
         snapshot.save(self._snapshots, self._temp)
+
         return snapshot
 
     def _store(self, src: Path) -> str:
@@ -127,7 +131,7 @@ class Repository:
 
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
         if dest.exists() and not dest.is_dir():
-            raise NotADirectoryError(f"{dest} is not a directory")
+            raise errors.DestinationNotADirectoryError(dest)
 
         created: set[Path] = set()
 
@@ -137,7 +141,7 @@ class Repository:
             # paths like "/etc/hosts" or "../../.bashrc" leave the directory and shouldn't be copied.
             # This could be due to corruption or user error
             if rel.is_absolute() or ".." in rel.parts:
-                raise ValueError(f"Unsafe path in snapshot: {filename!r}")
+                raise errors.UnsafePathError(rel)
 
             path = dest / rel
 
@@ -153,7 +157,7 @@ class Repository:
         tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
         try:
             if copy_and_hash(self._objects / key, tmp) != key:
-                raise CorruptObjectError(f"object {key} is corrupt")
+                raise errors.CorruptObjectError(f"object {key} is corrupt")
 
             _ = tmp.replace(path)
 
@@ -179,14 +183,18 @@ class Repository:
 
         return bad
 
+    @staticmethod
+    def is_valid_id(id: str) -> bool:
+        return _ID_PATTERN.fullmatch(id) is not None
+
     # get a snapshot from an id prefix
     def get_snapshot(self, id: str) -> Snapshot | None:
-        if len(id) < 8:
-            raise ValueError("id must be at least 8 characters")
+        if not self.is_valid_id(id):
+            raise errors.InvalidIdError(id)
 
         matches = [p for p in self._snapshots.iterdir() if p.name.startswith(id)]
         if len(matches) > 1:
-            raise AmbiguousIdError(f"id '{id}' matches {len(matches)} snapshots")
+            raise errors.AmbiguousIdError(f"id '{id}' matches {len(matches)} snapshots")
 
         return Snapshot.load(matches[0]) if matches else None
 
