@@ -95,5 +95,18 @@ class Snapshot:
         fsync_dir(directory)
 
     @override
+    def __str__(self) -> str:
+        when = self.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
+        count = len(self.entries)
+        files = f"{count} file" if count == 1 else f"{count} files"
+
+        return f"{self.id[:8]}  {when}  {files:>11}  {self.message or '(no message)'}"
+
+    @override
     def __repr__(self):
-        return f"Snapshot(id={self.id[:8]}, created_at={self.created_at.date()}, message={f"\"{self.message}\"" if self.message else None}, entries={{...}})"
+        return (
+            f"Snapshot(id={self.id[:8]!r}, "
+            f"created_at={self.created_at.isoformat()!r}, "
+            f"message={self.message!r}, "
+            f"entries=<{len(self.entries)} files>)"
+        )
