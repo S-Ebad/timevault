@@ -94,6 +94,14 @@ class Snapshot:
         _ = tmp.replace(path)  # atomic: never leaves a half-written snapshot
         fsync_dir(directory)
 
+    def data(self) -> SnapshotData:
+        return {
+            "id": self.id,
+            "created_at": self.created_at.isoformat(),
+            "entries": dict(self.entries),
+            "message": self.message,
+        }
+
     @override
     def __str__(self) -> str:
         when = self.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
