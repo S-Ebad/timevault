@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "cyclopts>=5.7.3",
+    "orjson>=3.13.0",
 ]
 
 [project.scripts]
