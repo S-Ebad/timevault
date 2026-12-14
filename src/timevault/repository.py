@@ -182,12 +182,17 @@ class Repository:
     def _restore_object(self, key: str, path: Path) -> None:
         """Copy object `key` to `path`, but only if its contents still match its hash."""
         tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+
         try:
-            if copy_and_hash(self._objects / key, tmp) != key:
-                raise errors.CorruptObjectError(f"object {key} is corrupt")
+            try:
+                digest = copy_and_hash(self._objects / key, tmp)
+            except FileNotFoundError as e:
+                raise errors.CorruptObjectError(f"object {key} is missing") from e
+
+            if digest != key:
+                raise errors.CorruptObjectError(f"object {key} is corrupted")
 
             _ = tmp.replace(path)
-
         finally:
             tmp.unlink(missing_ok=True)
 
