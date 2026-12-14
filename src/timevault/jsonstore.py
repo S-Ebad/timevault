@@ -30,7 +30,7 @@ class JsonSnapshotStore:
         path = self._snapshots / f"{snapshot.id}.json"
         tmp = self._temp / f"{snapshot.id}.tmp"
 
-        data = snapshot.data()
+        data = snapshot.to_data()
 
         with tmp.open("wb") as file:
             _ = file.write(orjson.dumps(data, option=orjson.OPT_INDENT_2))
