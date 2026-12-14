@@ -33,6 +33,16 @@ class DestinationNotADirectoryError(TimevaultError, NotADirectoryError):
         self.path = path
 
 
+class DestinationNotEmptyError(TimevaultError):
+    """A snapshot can't be restored into a non-empty directory"""
+
+    path: Path
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Cannot restore into {path}: it is not empty")
+        self.path = path
+
+
 class UnsafePathError(TimevaultError, ValueError):
     """A snapshot entry would be restored outside the destination"""
 

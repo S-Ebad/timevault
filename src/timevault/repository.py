@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import stat
 from collections import defaultdict
@@ -157,9 +158,18 @@ class Repository:
 
         return key
 
+    @staticmethod
+    def _is_empty_dir(path: Path) -> bool:
+        with os.scandir(path) as it:
+            return next(it, None) is None
+
     def restore(self, snapshot: Snapshot, dest: Path) -> None:
-        if dest.exists() and not dest.is_dir():
+        dest_exists = dest.exists()
+        if dest_exists and not dest.is_dir():
             raise errors.DestinationNotADirectoryError(dest)
+
+        if dest_exists and not self._is_empty_dir(dest):
+            raise errors.DestinationNotEmptyError(dest)
 
         created: set[Path] = set()
 
@@ -171,13 +181,13 @@ class Repository:
             if rel.is_absolute() or ".." in rel.parts:
                 raise errors.UnsafePathError(rel)
 
-            path = dest / rel
+            new_dest = dest / rel
 
-            if path.parent not in created:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                created.add(path.parent)
+            if new_dest.parent not in created:
+                new_dest.parent.mkdir(parents=True, exist_ok=True)
+                created.add(new_dest.parent)
 
-            self._restore_object(key, path)
+            self._restore_object(key, new_dest)
 
     def _restore_object(self, key: str, path: Path) -> None:
         """Copy object `key` to `path`, but only if its contents still match its hash."""
