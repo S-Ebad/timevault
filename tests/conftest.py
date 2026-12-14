@@ -50,6 +50,8 @@ def source(tmp_path: Path) -> Path:
     for name, content in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        _ = path.write_text(content, encoding="utf-8")
+        # newline="" writes "\n" as is: on Windows text mode would turn it into "\r\n",
+        # so the same fixture would have different bytes (and hashes) per OS
+        _ = path.write_text(content, encoding="utf-8", newline="")
 
     return root

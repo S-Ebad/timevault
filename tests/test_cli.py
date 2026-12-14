@@ -4,7 +4,6 @@ Each test runs `timevault ...` through `main()`, the same entry point the
 installed command uses, so error handling is covered too.
 """
 
-import hashlib
 import io
 import sys
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ import pytest
 
 from tests.helpers import read_tree
 from timevault.__main__ import main
+from timevault.repository import Repository
 
 
 @dataclass
@@ -64,6 +64,14 @@ def repo_dir(tmp_path: Path, cli: Cli) -> Path:
     path = tmp_path / "repo"
     assert cli("init", "-r", path).code == 0
     return path
+
+
+def object_key(repo_dir: Path, id: str, path: str) -> str:
+    """The object a snapshot stores `path` in, looked up through the public API
+    (hashing the file ourselves would break wherever its bytes differ, e.g. CRLF)."""
+    snapshot = Repository(repo_dir).get_snapshot(id)
+    assert snapshot is not None
+    return snapshot.entries[path]
 
 
 class TestInit:
@@ -286,8 +294,8 @@ class TestVerify:
         assert f"Verified snapshot {id}" in result.out
 
     def test_missing_object(self, cli: Cli, repo_dir: Path, source: Path):
-        _ = cli.backup(source, repo_dir)
-        key = hashlib.sha256(b"hello\n").hexdigest()  # contents of a.txt
+        id = cli.backup(source, repo_dir)
+        key = object_key(repo_dir, id, "a.txt")
         (repo_dir / "objects" / key).unlink()
 
         result = cli("verify", "-r", repo_dir)
@@ -298,8 +306,8 @@ class TestVerify:
         assert "(? missing)" in result.err
 
     def test_damaged_object(self, cli: Cli, repo_dir: Path, source: Path):
-        _ = cli.backup(source, repo_dir)
-        key = hashlib.sha256(b"hello\n").hexdigest()  # contents of a.txt
+        id = cli.backup(source, repo_dir)
+        key = object_key(repo_dir, id, "a.txt")
         _ = (repo_dir / "objects" / key).write_bytes(b"damaged")
 
         result = cli("verify", "-r", repo_dir)
@@ -310,9 +318,9 @@ class TestVerify:
         assert "(! damaged)" in result.err
 
     def test_missing_and_damaged_together(self, cli: Cli, repo_dir: Path, source: Path):
-        _ = cli.backup(source, repo_dir)
-        damaged = hashlib.sha256(b"hello\n").hexdigest()  # a.txt
-        missing = hashlib.sha256(b"world\n").hexdigest()  # sub/b.txt
+        id = cli.backup(source, repo_dir)
+        damaged = object_key(repo_dir, id, "a.txt")
+        missing = object_key(repo_dir, id, "sub/b.txt")
         _ = (repo_dir / "objects" / damaged).write_bytes(b"damaged")
         (repo_dir / "objects" / missing).unlink()
 
@@ -326,8 +334,8 @@ class TestVerify:
     def test_every_path_of_a_shared_object(
         self, cli: Cli, repo_dir: Path, source: Path
     ):
-        _ = cli.backup(source, repo_dir)
-        key = hashlib.sha256(b"same\n").hexdigest()  # dup1.txt and sub/dup2.txt
+        id = cli.backup(source, repo_dir)
+        key = object_key(repo_dir, id, "dup1.txt")  # also used by sub/dup2.txt
         (repo_dir / "objects" / key).unlink()
 
         result = cli("verify", "-r", repo_dir)
