@@ -57,7 +57,7 @@ class JsonSnapshotStore:
 
         Returns the Snapshot or None if there are no snapshots"""
         try:
-            snapshot_id = self._latest.read_text().strip()
+            snapshot_id = self._latest.read_text(encoding="utf-8").strip()
 
             return self._load(self._snapshots / f"{snapshot_id}.json")
 
@@ -71,14 +71,14 @@ class JsonSnapshotStore:
 
     @staticmethod
     def _load(path: Path) -> Snapshot:
-        data: SnapshotData = cast(SnapshotData, orjson.loads(path.read_text()))
+        data: SnapshotData = cast(SnapshotData, orjson.loads(path.read_bytes()))
 
         return Snapshot.from_data(data)
 
     def _set_latest(self, snapshot_id: str) -> None:
         tmp = self._temp / "LATEST.tmp"
 
-        with tmp.open("w") as f:
+        with tmp.open("w", encoding="utf-8") as f:
             _ = f.write(snapshot_id)
             f.flush()
             os.fsync(f.fileno())

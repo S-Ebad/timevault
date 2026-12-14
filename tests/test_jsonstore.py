@@ -48,7 +48,7 @@ class TestSave:
     def test_writes_latest(self, root: Path, json_store: JsonSnapshotStore):
         snapshot = make_snapshot()
         json_store.save(snapshot)
-        assert (root / "LATEST").read_text() == snapshot.id
+        assert (root / "LATEST").read_text(encoding="utf-8") == snapshot.id
 
     def test_leaves_no_temp_files(self, root: Path, json_store: JsonSnapshotStore):
         json_store.save(make_snapshot())
@@ -63,22 +63,22 @@ class TestLatestFallback:
         (root / "LATEST").unlink()
 
         assert json_store.latest() == new
-        assert (root / "LATEST").read_text() == new.id
+        assert (root / "LATEST").read_text(encoding="utf-8") == new.id
 
     def test_stale_latest_is_rebuilt(self, root: Path, json_store: JsonSnapshotStore):
         snapshot = make_snapshot()
         json_store.save(snapshot)
         _ = (root / "LATEST").write_text(
-            "f" * 64
+            "f" * 64, encoding="utf-8"
         )  # points at a snapshot that doesn't exist
 
         assert json_store.latest() == snapshot
-        assert (root / "LATEST").read_text() == snapshot.id
+        assert (root / "LATEST").read_text(encoding="utf-8") == snapshot.id
 
     def test_stale_latest_with_no_snapshots_is_deleted(
         self, root: Path, json_store: JsonSnapshotStore
     ):
-        _ = (root / "LATEST").write_text("f" * 64)
+        _ = (root / "LATEST").write_text("f" * 64, encoding="utf-8")
 
         assert json_store.latest() is None
         assert not (root / "LATEST").exists()
@@ -88,7 +88,9 @@ class TestLatestFallback:
     ):
         snapshot = make_snapshot()
         json_store.save(snapshot)
-        _ = (root / "LATEST").write_text(snapshot.id + "\n")  # e.g. edited by hand
+        _ = (root / "LATEST").write_text(
+            snapshot.id + "\n", encoding="utf-8"
+        )  # e.g. edited by hand
 
         assert json_store.latest() == snapshot
 
@@ -109,7 +111,9 @@ def test_reads_compact_json_from_older_versions(
     # Before JsonSnapshotStore, snapshots were written by the json module without indentation.
     snapshot = make_snapshot({"a.txt": "1" * 64}, message="old")
     path = root / "snapshots" / f"{snapshot.id}.json"
-    _ = path.write_text(json.dumps(snapshot.to_data(), separators=(",", ":")))
+    _ = path.write_text(
+        json.dumps(snapshot.to_data(), separators=(",", ":")), encoding="utf-8"
+    )
 
     assert json_store.get(snapshot.id) == snapshot
     assert json_store.list_snapshots() == [snapshot]

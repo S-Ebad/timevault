@@ -77,7 +77,7 @@ class TestCreate:
         repo = Repository.create(tmp_path / "repo")
 
         assert repo.path == (tmp_path / "repo").resolve()
-        assert (tmp_path / "repo" / "VERSION").read_text() == "1\n"
+        assert (tmp_path / "repo" / "VERSION").read_text(encoding="utf-8") == "1\n"
 
     def test_existing_empty_folder(self, tmp_path: Path):
         (tmp_path / "repo").mkdir()
@@ -96,15 +96,17 @@ class TestCreate:
 
     def test_non_empty_folder_raises(self, tmp_path: Path):
         (tmp_path / "repo").mkdir()
-        _ = (tmp_path / "repo" / "notes.txt").write_text("mine")
+        _ = (tmp_path / "repo" / "notes.txt").write_text("mine", encoding="utf-8")
 
         with pytest.raises(errors.RepositoryNotEmptyError):
             _ = Repository.create(tmp_path / "repo")
 
-        assert (tmp_path / "repo" / "notes.txt").read_text() == "mine"  # untouched
+        assert (tmp_path / "repo" / "notes.txt").read_text(
+            encoding="utf-8"
+        ) == "mine"  # untouched
 
     def test_on_a_file_raises(self, tmp_path: Path):
-        _ = (tmp_path / "repo").write_text("a file")
+        _ = (tmp_path / "repo").write_text("a file", encoding="utf-8")
         with pytest.raises(errors.RepositoryNotEmptyError):
             _ = Repository.create(tmp_path / "repo")
 
@@ -182,7 +184,7 @@ class TestBackup:
 
     def test_changed_file_gets_new_object(self, repo: Repository, source: Path):
         first = repo.create_snapshot(source)
-        _ = (source / "a.txt").write_text("changed\n")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
 
         second = repo.create_snapshot(source)
 
@@ -206,7 +208,7 @@ class TestBackup:
         src.mkdir()
         names = ["with space.txt", "ünïcødé.txt", ".hidden", "no_extension"]
         for name in names:
-            _ = (src / name).write_text(name)
+            _ = (src / name).write_text(name, encoding="utf-8")
 
         assert set(repo.create_snapshot(src).entries) == set(names)
 
@@ -223,7 +225,7 @@ class TestBackup:
             _ = repo.create_snapshot(tmp_path / "missing")
 
     def test_file_as_source_raises(self, repo: Repository, tmp_path: Path):
-        _ = (tmp_path / "file.txt").write_text("x")
+        _ = (tmp_path / "file.txt").write_text("x", encoding="utf-8")
         with pytest.raises(errors.SourceNotADirectoryError):
             _ = repo.create_snapshot(tmp_path / "file.txt")
 
@@ -234,7 +236,7 @@ class TestBackup:
 
     def test_skips_the_repository_itself(self, tmp_path: Path):
         # backing up a folder that contains its own repository must not back up the repository
-        _ = (tmp_path / "file.txt").write_text("x")
+        _ = (tmp_path / "file.txt").write_text("x", encoding="utf-8")
         repo = Repository.create(tmp_path / ".repo")
 
         snapshot = repo.create_snapshot(tmp_path)
@@ -281,7 +283,7 @@ class TestExclude:
 
     def test_excludes_at_any_depth(self, repo: Repository, source: Path):
         repo.exclude("c.txt", "deeper")
-        _ = (source / "c.txt").write_text("top")
+        _ = (source / "c.txt").write_text("top", encoding="utf-8")
 
         snapshot = repo.create_snapshot(source)
 
@@ -317,12 +319,12 @@ class TestRestore:
 
     def test_older_snapshot(self, repo: Repository, source: Path, tmp_path: Path):
         first = repo.create_snapshot(source)
-        _ = (source / "a.txt").write_text("changed\n")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         _ = repo.create_snapshot(source)
 
         repo.restore(first, tmp_path / "out")
 
-        assert (tmp_path / "out" / "a.txt").read_text() == "hello\n"
+        assert (tmp_path / "out" / "a.txt").read_text(encoding="utf-8") == "hello\n"
 
     def test_large_file(self, repo: Repository, tmp_path: Path):
         src = tmp_path / "src"
@@ -339,7 +341,7 @@ class TestRestore:
         assert not any(p.name.endswith(".tmp") for p in (tmp_path / "out").rglob("*"))
 
     def test_into_a_file_raises(self, repo: Repository, source: Path, tmp_path: Path):
-        _ = (tmp_path / "out").write_text("a file")
+        _ = (tmp_path / "out").write_text("a file", encoding="utf-8")
         with pytest.raises(errors.DestinationNotADirectoryError):
             repo.restore(repo.create_snapshot(source), tmp_path / "out")
 
@@ -357,7 +359,7 @@ class TestRestore:
     ):
         out = tmp_path / "out"
         out.mkdir()
-        _ = (out / "a.txt").write_text("mine")
+        _ = (out / "a.txt").write_text("mine", encoding="utf-8")
 
         with pytest.raises(errors.DestinationNotEmptyError):
             repo.restore(repo.create_snapshot(source), out)
@@ -369,7 +371,7 @@ class TestRestore:
     ):
         out = tmp_path / "out"
         out.mkdir()
-        _ = (out / ".hidden").write_text("")
+        _ = (out / ".hidden").write_text("", encoding="utf-8")
 
         with pytest.raises(errors.DestinationNotEmptyError):
             repo.restore(repo.create_snapshot(source), out)
@@ -456,7 +458,7 @@ class TestVerify:
 
     def test_one_snapshot_only(self, repo: Repository, source: Path):
         old = repo.create_snapshot(source)
-        _ = (source / "a.txt").write_text("changed\n")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         new = repo.create_snapshot(source)
         damage(
             repo.path / "objects" / old.entries["a.txt"]

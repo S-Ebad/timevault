@@ -30,4 +30,6 @@ addopts = ["--strict-markers", "-ra"]
 filterwarnings = [
     # test_cli.py sets sys.argv and calls main(), exactly like the installed command
     "ignore:Cyclopts application invoked without tokens:UserWarning",
+    # with PYTHONWARNDEFAULTENCODING=1 (set in CI), any text I/O without an explicit encoding fails
+    "error::EncodingWarning",
 ]

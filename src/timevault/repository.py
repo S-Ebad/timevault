@@ -85,7 +85,7 @@ class Repository:
         path.mkdir(exist_ok=True)
         marker = path / _VERSION_FILE
 
-        _ = marker.write_text(f"{_FORMAT_VERSION}\n")
+        _ = marker.write_text(f"{_FORMAT_VERSION}\n", encoding="utf-8")
         fsync_file(marker)
         fsync_dir(path)
 

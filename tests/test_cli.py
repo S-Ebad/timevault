@@ -5,6 +5,7 @@ installed command uses, so error handling is covered too.
 """
 
 import hashlib
+import io
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,7 +81,7 @@ class TestInit:
         assert "already exists" in result.err
 
     def test_non_empty_folder_fails(self, cli: Cli, tmp_path: Path):
-        _ = (tmp_path / "file.txt").write_text("x")
+        _ = (tmp_path / "file.txt").write_text("x", encoding="utf-8")
         result = cli("init", "-r", tmp_path)
 
         assert result.code == 1
@@ -161,7 +162,8 @@ class TestList:
     def test_snapshot_edited_by_hand(self, cli: Cli, repo_dir: Path, source: Path):
         id = cli.backup(source, repo_dir, "-m", "original")
         path = next((repo_dir / "snapshots").glob(f"{id}*.json"))
-        _ = path.write_text(path.read_text().replace("original", "edited"))
+        edited = path.read_text(encoding="utf-8").replace("original", "edited")
+        _ = path.write_text(edited, encoding="utf-8")
 
         result = cli("list", "-r", repo_dir)
 
@@ -184,23 +186,23 @@ class TestRestore:
         self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
     ):
         first = cli.backup(source, repo_dir)
-        _ = (source / "a.txt").write_text("changed\n")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         _ = cli.backup(source, repo_dir)
 
         _ = cli("restore", first, tmp_path / "out", "-r", repo_dir)
 
-        assert (tmp_path / "out" / "a.txt").read_text() == "hello\n"
+        assert (tmp_path / "out" / "a.txt").read_text(encoding="utf-8") == "hello\n"
 
     def test_latest(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
         _ = cli.backup(source, repo_dir)
-        _ = (source / "a.txt").write_text("changed\n")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         second = cli.backup(source, repo_dir)
 
         result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
 
         assert result.code == 0
         assert f"Restored snapshot {second}" in result.out
-        assert (tmp_path / "out" / "a.txt").read_text() == "changed\n"
+        assert (tmp_path / "out" / "a.txt").read_text(encoding="utf-8") == "changed\n"
 
     def test_latest_of_empty_repo(self, cli: Cli, repo_dir: Path, tmp_path: Path):
         result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
@@ -222,7 +224,7 @@ class TestRestore:
 
     def test_into_a_file(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
         id = cli.backup(source, repo_dir)
-        _ = (tmp_path / "out").write_text("a file")
+        _ = (tmp_path / "out").write_text("a file", encoding="utf-8")
 
         result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
 
@@ -234,20 +236,20 @@ class TestRestore:
     ):
         id = cli.backup(source, repo_dir)
         (tmp_path / "out").mkdir()
-        _ = (tmp_path / "out" / "mine.txt").write_text("keep me")
+        _ = (tmp_path / "out" / "mine.txt").write_text("keep me", encoding="utf-8")
 
         result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
 
         assert result.code == 1
         assert "not empty" in result.err
-        assert (tmp_path / "out" / "mine.txt").read_text() == "keep me"
+        assert (tmp_path / "out" / "mine.txt").read_text(encoding="utf-8") == "keep me"
 
     def test_latest_into_a_non_empty_folder(
         self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
     ):
         _ = cli.backup(source, repo_dir)
         (tmp_path / "out").mkdir()
-        _ = (tmp_path / "out" / "mine.txt").write_text("keep me")
+        _ = (tmp_path / "out" / "mine.txt").write_text("keep me", encoding="utf-8")
 
         result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
 
@@ -345,3 +347,29 @@ class TestVerify:
 
         assert result.code != 0
         assert "8-64 lowercase hex" in result.out + result.err
+
+
+class TestEncoding:
+    def test_unicode_output_on_a_legacy_encoding(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        source: Path,
+        cli: Cli,
+    ):
+        # Windows sends redirected output through cp1252, which can't encode "✓"
+        repo = tmp_path / "repo"
+        assert cli("init", "-r", repo).code == 0
+        _ = cli.backup(source, repo, "-m", "ünïcødé ✓")
+
+        raw = io.BytesIO()
+        stdout = io.TextIOWrapper(raw, encoding="cp1252")
+        monkeypatch.setattr(sys, "stdout", stdout)
+        monkeypatch.setattr(sys, "argv", ["timevault", "list", "-r", str(repo)])
+        try:
+            main()
+        except SystemExit as e:
+            assert e.code in (None, 0)
+        stdout.flush()
+
+        assert "ünïcødé ✓" in raw.getvalue().decode("utf-8")
