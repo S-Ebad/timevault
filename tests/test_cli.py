@@ -1,0 +1,306 @@
+"""End-to-end tests for the command line: output and exit codes.
+
+Each test runs `timevault ...` through `main()`, the same entry point the
+installed command uses, so error handling is covered too.
+"""
+
+import hashlib
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import read_tree
+from timevault.__main__ import main
+
+
+@dataclass
+class Result:
+    code: int
+    out: str
+    err: str
+
+
+class Cli:
+    """Runs `timevault <args>` in-process and returns its exit code and output."""
+
+    _monkeypatch: pytest.MonkeyPatch
+    _capsys: pytest.CaptureFixture[str]
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        self._monkeypatch = monkeypatch
+        self._capsys = capsys
+
+    def __call__(self, *args: str | Path) -> Result:
+        self._monkeypatch.setattr(sys, "argv", ["timevault", *map(str, args)])
+        try:
+            main()
+            code = 0
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+
+        captured = self._capsys.readouterr()
+        return Result(code, captured.out, captured.err)
+
+    def backup(self, source: Path, repo_dir: Path, *extra: str) -> str:
+        """Back up `source` and return the new snapshot's short id."""
+        result = self("backup", source, "-r", repo_dir, *extra)
+        assert result.code == 0, result.err
+        return result.out.split()[-1]
+
+
+@pytest.fixture
+def cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Cli:
+    return Cli(monkeypatch, capsys)
+
+
+@pytest.fixture
+def repo_dir(tmp_path: Path, cli: Cli) -> Path:
+    """The path of an initialised repository, for `-r`."""
+    path = tmp_path / "repo"
+    assert cli("init", "-r", path).code == 0
+    return path
+
+
+class TestInit:
+    def test_creates_repo(self, cli: Cli, tmp_path: Path):
+        result = cli("init", "-r", tmp_path / "repo")
+
+        assert result.code == 0
+        assert "Repository initialized at" in result.out
+        assert (tmp_path / "repo" / "VERSION").is_file()
+
+    def test_twice_fails(self, cli: Cli, repo_dir: Path):
+        result = cli("init", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "already exists" in result.err
+
+    def test_non_empty_folder_fails(self, cli: Cli, tmp_path: Path):
+        _ = (tmp_path / "file.txt").write_text("x")
+        result = cli("init", "-r", tmp_path)
+
+        assert result.code == 1
+        assert "not empty" in result.err
+
+    def test_repo_from_environment(
+        self, cli: Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("TIMEVAULT_REPO", str(tmp_path / "env_repo"))
+
+        assert cli("init").code == 0
+        assert (tmp_path / "env_repo" / "VERSION").is_file()
+
+    def test_default_repo_is_dot_repo(
+        self, cli: Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("TIMEVAULT_REPO", raising=False)
+        monkeypatch.chdir(tmp_path)
+
+        assert cli("init").code == 0
+        assert (tmp_path / ".repo" / "VERSION").is_file()
+
+
+class TestBackup:
+    def test_prints_short_id(self, cli: Cli, repo_dir: Path, source: Path):
+        result = cli("backup", source, "-r", repo_dir)
+
+        assert result.code == 0
+        assert result.out.startswith("Created snapshot ")
+        assert len(result.out.split()[-1]) == 8
+
+    def test_message(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir, "-m", "nightly")
+        assert "nightly" in cli("list", "-r", repo_dir).out
+
+    def test_exclude_short_and_long(
+        self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
+    ):
+        _ = cli.backup(source, repo_dir, "-e", ".git", "--exclude", "sub")
+        _ = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
+
+        assert set(read_tree(tmp_path / "out")) == {"a.txt", "empty.txt", "dup1.txt"}
+
+    def test_missing_source_fails(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+        result = cli("backup", tmp_path / "missing", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "doesn't exist" in result.err
+
+    def test_without_repo_fails(self, cli: Cli, source: Path, tmp_path: Path):
+        result = cli("backup", source, "-r", tmp_path / "no_repo")
+
+        assert result.code == 1
+        assert "No repository" in result.err
+
+
+class TestList:
+    def test_empty_repo(self, cli: Cli, repo_dir: Path):
+        result = cli("list", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshots" in result.err
+
+    def test_one_line_per_snapshot_oldest_first(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        first = cli.backup(source, repo_dir, "-m", "first")
+        second = cli.backup(source, repo_dir, "-m", "second")
+
+        lines = cli("list", "-r", repo_dir).out.splitlines()
+
+        assert [line.split()[0] for line in lines] == [first, second]
+
+    def test_shows_no_message(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+        assert "(no message)" in cli("list", "-r", repo_dir).out
+
+    def test_snapshot_edited_by_hand(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir, "-m", "original")
+        path = next((repo_dir / "snapshots").glob(f"{id}*.json"))
+        _ = path.write_text(path.read_text().replace("original", "edited"))
+
+        result = cli("list", "-r", repo_dir)
+
+        assert result.code == 1
+        assert f"Snapshot {id} doesn't match its contents" in result.err
+        assert "Traceback" not in result.err
+
+
+class TestRestore:
+    def test_by_id(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
+        id = cli.backup(source, repo_dir)
+
+        result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 0
+        assert f"Restored snapshot {id}" in result.out
+        assert read_tree(tmp_path / "out") == read_tree(source)
+
+    def test_older_snapshot_by_id(
+        self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
+    ):
+        first = cli.backup(source, repo_dir)
+        _ = (source / "a.txt").write_text("changed\n")
+        _ = cli.backup(source, repo_dir)
+
+        _ = cli("restore", first, tmp_path / "out", "-r", repo_dir)
+
+        assert (tmp_path / "out" / "a.txt").read_text() == "hello\n"
+
+    def test_latest(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
+        _ = cli.backup(source, repo_dir)
+        _ = (source / "a.txt").write_text("changed\n")
+        second = cli.backup(source, repo_dir)
+
+        result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 0
+        assert f"Restored snapshot {second}" in result.out
+        assert (tmp_path / "out" / "a.txt").read_text() == "changed\n"
+
+    def test_latest_of_empty_repo(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+        result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshots" in result.err
+
+    def test_unknown_id(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+        result = cli("restore", "deadbeef", tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshot with id: deadbeef" in result.err
+
+    def test_invalid_id(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+        result = cli("restore", "XYZ", tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "Invalid snapshot id" in result.err
+
+    def test_into_a_file(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
+        id = cli.backup(source, repo_dir)
+        _ = (tmp_path / "out").write_text("a file")
+
+        result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "not a directory" in result.err
+
+    def test_into_a_non_empty_folder(
+        self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
+    ):
+        id = cli.backup(source, repo_dir)
+        (tmp_path / "out").mkdir()
+        _ = (tmp_path / "out" / "mine.txt").write_text("keep me")
+
+        result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "not empty" in result.err
+        assert (tmp_path / "out" / "mine.txt").read_text() == "keep me"
+
+    def test_latest_into_a_non_empty_folder(
+        self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
+    ):
+        _ = cli.backup(source, repo_dir)
+        (tmp_path / "out").mkdir()
+        _ = (tmp_path / "out" / "mine.txt").write_text("keep me")
+
+        result = cli("restore", "latest", tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "not empty" in result.err
+
+    def test_damaged_object(
+        self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path
+    ):
+        id = cli.backup(source, repo_dir)
+        for obj in (repo_dir / "objects").iterdir():
+            obj.chmod(0o644)
+            _ = obj.write_bytes(b"damaged")
+
+        result = cli("restore", id, tmp_path / "out", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "corrupt" in result.err
+
+
+class TestVerify:
+    def test_all_ok(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+        result = cli("verify", "-r", repo_dir)
+
+        assert result.code == 0
+        assert "Verified all snapshots: all objects OK" in result.out
+
+    def test_one_snapshot_ok(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir)
+        result = cli("verify", id, "-r", repo_dir)
+
+        assert result.code == 0
+        assert f"Verified snapshot {id}" in result.out
+
+    def test_reports_damaged_paths(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+        key = hashlib.sha256(b"hello\n").hexdigest()  # contents of a.txt
+        (repo_dir / "objects" / key).unlink()
+
+        result = cli("verify", "-r", repo_dir)
+
+        assert result.code == 1
+        assert f"a.txt  (object {key[:8]})" in result.err
+
+    def test_unknown_id(self, cli: Cli, repo_dir: Path):
+        result = cli("verify", "deadbeef", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshot with id: deadbeef" in result.err
+
+    def test_invalid_id_rejected_by_parser(self, cli: Cli, repo_dir: Path):
+        result = cli("verify", "XYZ", "-r", repo_dir)
+
+        assert result.code != 0
+        assert "8-64 lowercase hex" in result.out + result.err

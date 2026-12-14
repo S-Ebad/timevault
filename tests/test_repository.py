@@ -1,0 +1,542 @@
+"""Tests for Repository: creating/opening, backup, restore, verify and lookups."""
+
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import read_tree
+from timevault import errors
+from timevault.repository import MiB, Repository, copy_and_hash
+from timevault.snapshot import Snapshot
+
+# chmod can't make a file unreadable for root, and Windows ignores it
+needs_permissions = pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a non-root POSIX user to make files unreadable",
+)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def damage(path: Path) -> None:
+    """Overwrite a stored object with different contents."""
+    path.chmod(0o644)
+    _ = path.write_bytes(b"damaged")
+
+
+class TestCopyAndHash:
+    @pytest.mark.parametrize(
+        "size",
+        [0, 1, MiB - 1, MiB, MiB + 1, 3 * MiB],
+        ids=[
+            "empty",
+            "1 byte",
+            "just under buffer",
+            "exactly buffer",
+            "just over buffer",
+            "several buffers",
+        ],
+    )
+    def test_copies_and_hashes(self, tmp_path: Path, size: int):
+        data = os.urandom(size)
+        src, dst = tmp_path / "src", tmp_path / "dst"
+        _ = src.write_bytes(data)
+
+        digest = copy_and_hash(src, dst)
+
+        assert digest == sha256(data)
+        assert dst.read_bytes() == data
+
+    def test_overwrites_destination(self, tmp_path: Path):
+        src, dst = tmp_path / "src", tmp_path / "dst"
+        _ = src.write_bytes(b"new")
+        _ = dst.write_bytes(b"old and longer")
+
+        _ = copy_and_hash(src, dst)
+
+        assert dst.read_bytes() == b"new"
+
+    def test_missing_source_raises(self, tmp_path: Path):
+        with pytest.raises(FileNotFoundError):
+            _ = copy_and_hash(tmp_path / "missing", tmp_path / "dst")
+
+
+class TestCreate:
+    def test_new_folder(self, tmp_path: Path):
+        repo = Repository.create(tmp_path / "repo")
+
+        assert repo.path == (tmp_path / "repo").resolve()
+        assert (tmp_path / "repo" / "VERSION").read_text() == "1\n"
+
+    def test_existing_empty_folder(self, tmp_path: Path):
+        (tmp_path / "repo").mkdir()
+        _ = Repository.create(tmp_path / "repo")
+        assert (tmp_path / "repo" / "VERSION").is_file()
+
+    def test_creates_layout(self, tmp_path: Path):
+        _ = Repository.create(tmp_path / "repo")
+        for folder in ("objects", "snapshots", "tmp"):
+            assert (tmp_path / "repo" / folder).is_dir()
+
+    def test_twice_raises(self, tmp_path: Path):
+        _ = Repository.create(tmp_path / "repo")
+        with pytest.raises(errors.RepositoryExistsError):
+            _ = Repository.create(tmp_path / "repo")
+
+    def test_non_empty_folder_raises(self, tmp_path: Path):
+        (tmp_path / "repo").mkdir()
+        _ = (tmp_path / "repo" / "notes.txt").write_text("mine")
+
+        with pytest.raises(errors.RepositoryNotEmptyError):
+            _ = Repository.create(tmp_path / "repo")
+
+        assert (tmp_path / "repo" / "notes.txt").read_text() == "mine"  # untouched
+
+    def test_on_a_file_raises(self, tmp_path: Path):
+        _ = (tmp_path / "repo").write_text("a file")
+        with pytest.raises(errors.RepositoryNotEmptyError):
+            _ = Repository.create(tmp_path / "repo")
+
+
+class TestOpen:
+    def test_existing_repo(self, repo: Repository):
+        assert Repository(repo.path).path == repo.path
+
+    def test_missing_folder_raises(self, tmp_path: Path):
+        with pytest.raises(errors.RepositoryNotFoundError):
+            _ = Repository(tmp_path / "nope")
+
+    def test_folder_without_version_raises(self, tmp_path: Path):
+        with pytest.raises(errors.RepositoryNotFoundError):
+            _ = Repository(tmp_path)
+
+    def test_recreates_missing_folders(self, repo: Repository):
+        for folder in ("objects", "snapshots", "tmp"):
+            (repo.path / folder).rmdir()
+
+        _ = Repository(repo.path)
+
+        for folder in ("objects", "snapshots", "tmp"):
+            assert (repo.path / folder).is_dir()
+
+
+class TestBackup:
+    def test_records_every_file(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert set(snapshot.entries) == set(read_tree(source))
+
+    def test_entries_point_at_content_hashes(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        for path, key in snapshot.entries.items():
+            assert key == sha256((source / path).read_bytes())
+
+    def test_objects_hold_file_contents(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        for path, key in snapshot.entries.items():
+            assert (repo.path / "objects" / key).read_bytes() == (
+                source / path
+            ).read_bytes()
+
+    def test_paths_are_relative_posix(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert "sub/deeper/c.txt" in snapshot.entries
+        assert all(not p.startswith("/") and "\\" not in p for p in snapshot.entries)
+
+    def test_identical_files_share_one_object(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+
+        assert snapshot.entries["dup1.txt"] == snapshot.entries["sub/dup2.txt"]
+        assert len(list((repo.path / "objects").iterdir())) == len(
+            set(snapshot.entries.values())
+        )
+
+    def test_unchanged_backup_stores_no_new_objects(
+        self, repo: Repository, source: Path
+    ):
+        _ = repo.create_snapshot(source)
+        before = set((repo.path / "objects").iterdir())
+
+        _ = repo.create_snapshot(source)
+
+        assert set((repo.path / "objects").iterdir()) == before
+
+    def test_unchanged_backup_still_makes_a_snapshot(
+        self, repo: Repository, source: Path
+    ):
+        first = repo.create_snapshot(source)
+        second = repo.create_snapshot(source)
+
+        assert first.id != second.id
+        assert len(repo.list_snapshots()) == 2
+
+    def test_changed_file_gets_new_object(self, repo: Repository, source: Path):
+        first = repo.create_snapshot(source)
+        _ = (source / "a.txt").write_text("changed\n")
+
+        second = repo.create_snapshot(source)
+
+        assert first.entries["a.txt"] != second.entries["a.txt"]
+        assert first.entries["sub/b.txt"] == second.entries["sub/b.txt"]
+
+    def test_message_is_kept(self, repo: Repository, source: Path):
+        assert repo.create_snapshot(source, message="nightly").message == "nightly"
+
+    def test_empty_folder(self, repo: Repository, tmp_path: Path):
+        (tmp_path / "empty").mkdir()
+        assert len(repo.create_snapshot(tmp_path / "empty").entries) == 0
+
+    def test_empty_folders_are_not_recorded(self, repo: Repository, source: Path):
+        (source / "nothing_here").mkdir()
+        snapshot = repo.create_snapshot(source)
+        assert not any(p.startswith("nothing_here") for p in snapshot.entries)
+
+    def test_unusual_file_names(self, repo: Repository, tmp_path: Path):
+        src = tmp_path / "src"
+        src.mkdir()
+        names = ["with space.txt", "ünïcødé.txt", ".hidden", "no_extension"]
+        for name in names:
+            _ = (src / name).write_text(name)
+
+        assert set(repo.create_snapshot(src).entries) == set(names)
+
+    def test_becomes_latest(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert repo.latest_snapshot() == snapshot
+
+    def test_leaves_no_temp_files(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        assert list((repo.path / "tmp").iterdir()) == []
+
+    def test_missing_source_raises(self, repo: Repository, tmp_path: Path):
+        with pytest.raises(errors.SourceNotFoundError):
+            _ = repo.create_snapshot(tmp_path / "missing")
+
+    def test_file_as_source_raises(self, repo: Repository, tmp_path: Path):
+        _ = (tmp_path / "file.txt").write_text("x")
+        with pytest.raises(errors.SourceNotADirectoryError):
+            _ = repo.create_snapshot(tmp_path / "file.txt")
+
+    def test_failed_backup_saves_no_snapshot(self, repo: Repository, tmp_path: Path):
+        with pytest.raises(errors.SourceNotFoundError):
+            _ = repo.create_snapshot(tmp_path / "missing")
+        assert repo.list_snapshots() == []
+
+    def test_skips_the_repository_itself(self, tmp_path: Path):
+        # backing up a folder that contains its own repository must not back up the repository
+        _ = (tmp_path / "file.txt").write_text("x")
+        repo = Repository.create(tmp_path / ".repo")
+
+        snapshot = repo.create_snapshot(tmp_path)
+
+        assert set(snapshot.entries) == {"file.txt"}
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="symlinks need extra rights on Windows"
+    )
+    def test_skips_symlinks(self, repo: Repository, source: Path):
+        (source / "link.txt").symlink_to(source / "a.txt")
+        (source / "link_dir").symlink_to(source / "sub", target_is_directory=True)
+
+        snapshot = repo.create_snapshot(source)
+
+        assert "link.txt" not in snapshot.entries
+        assert not any(p.startswith("link_dir") for p in snapshot.entries)
+
+    @needs_permissions
+    def test_unreadable_files_are_all_reported(self, repo: Repository, source: Path):
+        for name in ("a.txt", "sub/b.txt"):
+            (source / name).chmod(0)
+
+        try:
+            with pytest.raises(errors.UnreadableFilesError) as caught:
+                _ = repo.create_snapshot(source)
+        finally:
+            for name in ("a.txt", "sub/b.txt"):
+                (source / name).chmod(0o644)  # so pytest can delete tmp_path
+
+        assert len(caught.value.exceptions) == 2
+        assert repo.list_snapshots() == []  # no partial snapshot
+
+
+class TestExclude:
+    def test_excludes_a_folder(self, repo: Repository, source: Path):
+        repo.exclude(".git")
+        snapshot = repo.create_snapshot(source)
+        assert not any(p.startswith(".git/") for p in snapshot.entries)
+
+    def test_excludes_a_file(self, repo: Repository, source: Path):
+        repo.exclude("a.txt")
+        assert "a.txt" not in repo.create_snapshot(source).entries
+
+    def test_excludes_at_any_depth(self, repo: Repository, source: Path):
+        repo.exclude("c.txt", "deeper")
+        _ = (source / "c.txt").write_text("top")
+
+        snapshot = repo.create_snapshot(source)
+
+        assert "c.txt" not in snapshot.entries
+        assert not any("deeper" in p for p in snapshot.entries)
+
+    def test_several_names(self, repo: Repository, source: Path):
+        repo.exclude(".git", "sub")
+        snapshot = repo.create_snapshot(source)
+        assert set(snapshot.entries) == {"a.txt", "empty.txt", "dup1.txt"}
+
+    def test_needs_an_exact_name(self, repo: Repository, source: Path):
+        repo.exclude("a", ".tx", "*.txt", "sub/b.txt")  # none of these is a whole name
+        snapshot = repo.create_snapshot(source)
+        assert set(snapshot.entries) == set(read_tree(source))
+
+    def test_is_case_sensitive(self, repo: Repository, source: Path):
+        repo.exclude("A.TXT")
+        assert "a.txt" in repo.create_snapshot(source).entries
+
+    def test_name_not_present_is_harmless(self, repo: Repository, source: Path):
+        repo.exclude("does-not-exist")
+        assert set(repo.create_snapshot(source).entries) == set(read_tree(source))
+
+
+class TestRestore:
+    def test_round_trip(self, repo: Repository, source: Path, tmp_path: Path):
+        snapshot = repo.create_snapshot(source)
+
+        repo.restore(snapshot, tmp_path / "out")
+
+        assert read_tree(tmp_path / "out") == read_tree(source)
+
+    def test_older_snapshot(self, repo: Repository, source: Path, tmp_path: Path):
+        first = repo.create_snapshot(source)
+        _ = (source / "a.txt").write_text("changed\n")
+        _ = repo.create_snapshot(source)
+
+        repo.restore(first, tmp_path / "out")
+
+        assert (tmp_path / "out" / "a.txt").read_text() == "hello\n"
+
+    def test_large_file(self, repo: Repository, tmp_path: Path):
+        src = tmp_path / "src"
+        src.mkdir()
+        data = os.urandom(2 * MiB + 123)
+        _ = (src / "big.bin").write_bytes(data)
+
+        repo.restore(repo.create_snapshot(src), tmp_path / "out")
+
+        assert (tmp_path / "out" / "big.bin").read_bytes() == data
+
+    def test_leaves_no_temp_files(self, repo: Repository, source: Path, tmp_path: Path):
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+        assert not any(p.name.endswith(".tmp") for p in (tmp_path / "out").rglob("*"))
+
+    def test_into_a_file_raises(self, repo: Repository, source: Path, tmp_path: Path):
+        _ = (tmp_path / "out").write_text("a file")
+        with pytest.raises(errors.DestinationNotADirectoryError):
+            repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+    def test_into_existing_empty_folder(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        (tmp_path / "out").mkdir()
+
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+        assert read_tree(tmp_path / "out") == read_tree(source)
+
+    def test_into_non_empty_folder_raises(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        out = tmp_path / "out"
+        out.mkdir()
+        _ = (out / "a.txt").write_text("mine")
+
+        with pytest.raises(errors.DestinationNotEmptyError):
+            repo.restore(repo.create_snapshot(source), out)
+
+        assert read_tree(out) == {"a.txt": b"mine"}  # nothing written or overwritten
+
+    def test_folder_with_only_a_hidden_file_is_not_empty(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        out = tmp_path / "out"
+        out.mkdir()
+        _ = (out / ".hidden").write_text("")
+
+        with pytest.raises(errors.DestinationNotEmptyError):
+            repo.restore(repo.create_snapshot(source), out)
+
+    def test_folder_with_only_an_empty_folder_is_not_empty(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        (tmp_path / "out" / "sub").mkdir(parents=True)
+
+        with pytest.raises(errors.DestinationNotEmptyError):
+            repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+    def test_damaged_object_leaves_no_temp_files(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        snapshot = repo.create_snapshot(source)
+        damage(repo.path / "objects" / snapshot.entries["a.txt"])
+
+        with pytest.raises(errors.CorruptObjectError):
+            repo.restore(snapshot, tmp_path / "out")
+
+        assert not any(p.name.endswith(".tmp") for p in (tmp_path / "out").rglob("*"))
+
+    def test_damaged_object_raises(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        snapshot = repo.create_snapshot(source)
+        damage(repo.path / "objects" / snapshot.entries["a.txt"])
+
+        with pytest.raises(errors.CorruptObjectError):
+            repo.restore(snapshot, tmp_path / "out")
+
+    def test_missing_object_raises_corrupt(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        snapshot = repo.create_snapshot(source)
+        (repo.path / "objects" / snapshot.entries["a.txt"]).unlink()
+
+        with pytest.raises(errors.CorruptObjectError):
+            repo.restore(snapshot, tmp_path / "out")
+
+    @pytest.mark.parametrize(
+        "bad_path", ["../escape.txt", "sub/../../escape.txt", "/etc/escape.txt"]
+    )
+    def test_unsafe_paths_raise(self, repo: Repository, tmp_path: Path, bad_path: str):
+        snapshot = Snapshot.create({bad_path: "0" * 64})
+
+        with pytest.raises(errors.UnsafePathError):
+            repo.restore(snapshot, tmp_path / "out")
+
+        assert not (tmp_path / "escape.txt").exists()
+
+
+class TestVerify:
+    def test_healthy_repo(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        assert repo.verify() == {}
+
+    def test_empty_repo(self, repo: Repository):
+        assert repo.verify() == {}
+
+    def test_damaged_object(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        key = snapshot.entries["a.txt"]
+        damage(repo.path / "objects" / key)
+
+        assert repo.verify() == {key: ["a.txt"]}
+
+    def test_missing_object(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        key = snapshot.entries["a.txt"]
+        (repo.path / "objects" / key).unlink()
+
+        assert repo.verify() == {key: ["a.txt"]}
+
+    def test_shared_object_lists_every_path_sorted(
+        self, repo: Repository, source: Path
+    ):
+        snapshot = repo.create_snapshot(source)
+        key = snapshot.entries["dup1.txt"]
+        damage(repo.path / "objects" / key)
+
+        assert repo.verify() == {key: ["dup1.txt", "sub/dup2.txt"]}
+
+    def test_one_snapshot_only(self, repo: Repository, source: Path):
+        old = repo.create_snapshot(source)
+        _ = (source / "a.txt").write_text("changed\n")
+        new = repo.create_snapshot(source)
+        damage(
+            repo.path / "objects" / old.entries["a.txt"]
+        )  # used only by the old snapshot
+
+        assert repo.verify(new) == {}
+        assert old.entries["a.txt"] in repo.verify(old)
+
+    @needs_permissions
+    def test_unreadable_object(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        path = repo.path / "objects" / snapshot.entries["a.txt"]
+        path.chmod(0)
+
+        try:
+            assert snapshot.entries["a.txt"] in repo.verify()
+        finally:
+            path.chmod(0o644)
+
+
+class TestIsValidId:
+    @pytest.mark.parametrize("id", ["a" * 8, "0123abcd", "f" * 64])
+    def test_valid(self, id: str):
+        assert Repository.is_valid_id(id)
+
+    @pytest.mark.parametrize(
+        "id",
+        [
+            "",
+            "a" * 7,
+            "a" * 65,
+            "ABCDEF12",
+            "abcdefg1",
+            "abcd 1234",
+            " abcdef12",
+            "abcdef12\n",
+            "../../etc",
+        ],
+        ids=[
+            "empty",
+            "too short",
+            "too long",
+            "uppercase",
+            "not hex",
+            "space",
+            "leading space",
+            "newline",
+            "path",
+        ],
+    )
+    def test_invalid(self, id: str):
+        assert not Repository.is_valid_id(id)
+
+
+class TestLookups:
+    def test_get_by_prefix(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert repo.get_snapshot(snapshot.id[:8]) == snapshot
+
+    def test_get_by_full_id(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert repo.get_snapshot(snapshot.id) == snapshot
+
+    def test_get_unknown_returns_none(self, repo: Repository):
+        assert repo.get_snapshot("deadbeef") is None
+
+    @pytest.mark.parametrize("id", ["short", "ABCDEF12", "../../etc/passwd"])
+    def test_get_invalid_id_raises(self, repo: Repository, id: str):
+        with pytest.raises(errors.InvalidIdError):
+            _ = repo.get_snapshot(id)
+
+    def test_latest_of_empty_repo(self, repo: Repository):
+        assert repo.latest_snapshot() is None
+
+    def test_latest_is_newest(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        newest = repo.create_snapshot(source)
+        assert repo.latest_snapshot() == newest
+
+    def test_list_empty(self, repo: Repository):
+        assert repo.list_snapshots() == []
+
+    def test_list_oldest_first(self, repo: Repository, source: Path):
+        snapshots = [repo.create_snapshot(source) for _ in range(3)]
+        assert repo.list_snapshots() == snapshots
+
+    def test_reopened_repo_sees_snapshots(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        assert Repository(repo.path).latest_snapshot() == snapshot
