@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Self, TypedDict, override
 
+from timevault import errors
+
 
 class SnapshotData(TypedDict):
     id: str
@@ -32,6 +34,17 @@ class Snapshot:
         return cls(
             cls._create_id(entries, created_at, message), created_at, entries, message
         )
+
+    @classmethod
+    def from_data(cls, data: SnapshotData) -> Self:
+        created_at = datetime.fromisoformat(data["created_at"])
+        entries = MappingProxyType(dict(data["entries"]))
+
+        id = cls._create_id(entries, created_at, data["message"])
+        if id != data["id"]:
+            raise errors.InvalidSnapshotError(data["id"], id)
+
+        return cls(data["id"], created_at, entries, data["message"])
 
     # creates a SHA-256 hash of entries + created_at + (optionally) message
     @staticmethod

@@ -1,8 +1,6 @@
 import os
-from datetime import datetime
 from operator import attrgetter
 from pathlib import Path
-from types import MappingProxyType
 from typing import cast
 
 import orjson
@@ -75,12 +73,7 @@ class JsonSnapshotStore:
     def _load(path: Path) -> Snapshot:
         data: SnapshotData = cast(SnapshotData, orjson.loads(path.read_text()))
 
-        return Snapshot(
-            id=data["id"],
-            created_at=datetime.fromisoformat(data["created_at"]),
-            entries=MappingProxyType(data["entries"]),
-            message=data["message"],
-        )
+        return Snapshot.from_data(data)
 
     def _set_latest(self, snapshot_id: str) -> None:
         tmp = self._temp / "LATEST.tmp"

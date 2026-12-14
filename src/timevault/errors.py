@@ -23,6 +23,21 @@ class InvalidIdError(TimevaultError, ValueError):
         self.id = id
 
 
+class InvalidSnapshotError(TimevaultError):
+    """A snapshot's contents don't match its id: it was damaged or edited by hand"""
+
+    id: str
+    actual_id: str
+
+    def __init__(self, id: str, actual_id: str) -> None:
+        reason = "it was damaged or edited by hand"
+        super().__init__(
+            f"Snapshot {id[:8]} doesn't match its contents (they hash to {actual_id[:8]}): {reason}"
+        )
+        self.id = id
+        self.actual_id = actual_id
+
+
 class DestinationNotADirectoryError(TimevaultError, NotADirectoryError):
     """A snapshot can't be restored into a path that isn't a directory"""
 
