@@ -9,7 +9,13 @@ import pytest
 
 from tests.helpers import read_tree
 from timevault import errors
-from timevault.repository import MiB, Repository, copy_and_hash
+from timevault.repository import (
+    BadObject,
+    MiB,
+    ObjectProblem,
+    Repository,
+    copy_and_hash,
+)
 from timevault.snapshot import Snapshot
 
 # chmod can't make a file unreadable for root, and Windows ignores it
@@ -430,14 +436,14 @@ class TestVerify:
         key = snapshot.entries["a.txt"]
         damage(repo.path / "objects" / key)
 
-        assert repo.verify() == {key: ["a.txt"]}
+        assert repo.verify() == {key: BadObject(ObjectProblem.DAMAGED, ("a.txt",))}
 
     def test_missing_object(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
         key = snapshot.entries["a.txt"]
         (repo.path / "objects" / key).unlink()
 
-        assert repo.verify() == {key: ["a.txt"]}
+        assert repo.verify() == {key: BadObject(ObjectProblem.MISSING, ("a.txt",))}
 
     def test_shared_object_lists_every_path_sorted(
         self, repo: Repository, source: Path
@@ -446,7 +452,7 @@ class TestVerify:
         key = snapshot.entries["dup1.txt"]
         damage(repo.path / "objects" / key)
 
-        assert repo.verify() == {key: ["dup1.txt", "sub/dup2.txt"]}
+        assert repo.verify()[key].paths == ("dup1.txt", "sub/dup2.txt")
 
     def test_one_snapshot_only(self, repo: Repository, source: Path):
         old = repo.create_snapshot(source)
@@ -466,9 +472,43 @@ class TestVerify:
         path.chmod(0)
 
         try:
-            assert snapshot.entries["a.txt"] in repo.verify()
+            bad = repo.verify()
         finally:
             path.chmod(0o644)
+
+        assert bad[snapshot.entries["a.txt"]].problem == ObjectProblem.UNREADABLE
+
+    def test_object_replaced_by_a_folder_is_unreadable(
+        self, repo: Repository, source: Path
+    ):
+        snapshot = repo.create_snapshot(source)
+        path = repo.path / "objects" / snapshot.entries["a.txt"]
+        path.unlink()
+        path.mkdir()
+
+        assert (
+            repo.verify()[snapshot.entries["a.txt"]].problem == ObjectProblem.UNREADABLE
+        )
+
+    def test_empty_object_file_is_damaged(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        key = snapshot.entries["a.txt"]
+        _ = (repo.path / "objects" / key).write_bytes(b"")
+
+        assert repo.verify()[key].problem == ObjectProblem.DAMAGED
+
+    def test_reports_each_problem_separately(self, repo: Repository, source: Path):
+        snapshot = repo.create_snapshot(source)
+        damaged, missing = snapshot.entries["a.txt"], snapshot.entries["sub/b.txt"]
+        damage(repo.path / "objects" / damaged)
+        (repo.path / "objects" / missing).unlink()
+
+        bad = repo.verify()
+
+        assert {key: b.problem for key, b in bad.items()} == {
+            damaged: ObjectProblem.DAMAGED,
+            missing: ObjectProblem.MISSING,
+        }
 
 
 class TestIsValidId:

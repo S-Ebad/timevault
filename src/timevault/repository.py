@@ -3,6 +3,8 @@ import os
 import re
 import stat
 from collections import defaultdict
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -18,6 +20,22 @@ _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
 _VERSION_FILE = "VERSION"
 _FORMAT_VERSION = 1
+
+
+class ObjectProblem(StrEnum):
+    """What `Repository.verify` found wrong with an object."""
+
+    MISSING = "missing"  # no object file with that hash
+    DAMAGED = "damaged"  # the contents no longer match the hash
+    UNREADABLE = "unreadable"  # it exists but couldn't be read (permissions, I/O error)
+
+
+@dataclass(frozen=True, slots=True)
+class BadObject:
+    """One object that failed `verify`, and the snapshot paths that use it."""
+
+    problem: ObjectProblem
+    paths: tuple[str, ...]
 
 
 def copy_and_hash(src: Path, dst: Path) -> str:
@@ -206,31 +224,39 @@ class Repository:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def verify(self, snapshot: Snapshot | None = None) -> dict[str, list[str]]:
-        """Map each missing or damaged object's hash to the paths that use it.
+    def verify(self, snapshot: Snapshot | None = None) -> dict[str, BadObject]:
+        """Map each missing, damaged or unreadable object's hash to what's wrong
+        with it and the paths that use it.
 
         An empty dict means every object checked out.
         """
         snapshots = [snapshot] if snapshot is not None else self.list_snapshots()
 
-        users: defaultdict[str, set[str]] = defaultdict(set)
+        paths_by_key: defaultdict[str, set[str]] = defaultdict(set)
         for s in snapshots:
             for path, key in s.entries.items():
-                users[key].add(path)
+                paths_by_key[key].add(path)
 
-        bad: dict[str, list[str]] = {}
-        for key in sorted(users):
-            try:
-                with (self._objects / key).open("rb") as f:
-                    ok = hashlib.file_digest(f, "sha256").hexdigest() == key
+        bad: dict[str, BadObject] = {}
+        for key in sorted(paths_by_key):
+            problem = self._check_object(key)
 
-            except OSError:
-                ok = False
-
-            if not ok:
-                bad[key] = sorted(users[key])
+            if problem is not None:
+                bad[key] = BadObject(problem, tuple(sorted(paths_by_key[key])))
 
         return bad
+
+    def _check_object(self, key: str) -> ObjectProblem | None:
+        """What's wrong with object `key`, or None if its contents match its hash."""
+        try:
+            with (self._objects / key).open("rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+        except FileNotFoundError:
+            return ObjectProblem.MISSING
+        except OSError:
+            return ObjectProblem.UNREADABLE
+
+        return None if digest == key else ObjectProblem.DAMAGED
 
     @staticmethod
     def is_valid_id(id: str) -> bool:

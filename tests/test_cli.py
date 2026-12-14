@@ -283,7 +283,7 @@ class TestVerify:
         assert result.code == 0
         assert f"Verified snapshot {id}" in result.out
 
-    def test_reports_damaged_paths(self, cli: Cli, repo_dir: Path, source: Path):
+    def test_missing_object(self, cli: Cli, repo_dir: Path, source: Path):
         _ = cli.backup(source, repo_dir)
         key = hashlib.sha256(b"hello\n").hexdigest()  # contents of a.txt
         (repo_dir / "objects" / key).unlink()
@@ -291,7 +291,48 @@ class TestVerify:
         result = cli("verify", "-r", repo_dir)
 
         assert result.code == 1
-        assert f"a.txt  (object {key[:8]})" in result.err
+        assert "Verified all snapshots: 1 missing object(s)" in result.err
+        assert f"  ? a.txt  (object {key[:8]})" in result.err
+        assert "(? missing)" in result.err
+
+    def test_damaged_object(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+        key = hashlib.sha256(b"hello\n").hexdigest()  # contents of a.txt
+        _ = (repo_dir / "objects" / key).write_bytes(b"damaged")
+
+        result = cli("verify", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "Verified all snapshots: 1 damaged object(s)" in result.err
+        assert f"  ! a.txt  (object {key[:8]})" in result.err
+        assert "(! damaged)" in result.err
+
+    def test_missing_and_damaged_together(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+        damaged = hashlib.sha256(b"hello\n").hexdigest()  # a.txt
+        missing = hashlib.sha256(b"world\n").hexdigest()  # sub/b.txt
+        _ = (repo_dir / "objects" / damaged).write_bytes(b"damaged")
+        (repo_dir / "objects" / missing).unlink()
+
+        result = cli("verify", "-r", repo_dir)
+
+        assert "1 missing, 1 damaged object(s)" in result.err
+        assert "  ! a.txt" in result.err
+        assert "  ? sub/b.txt" in result.err
+        assert "(? missing  ! damaged)" in result.err
+
+    def test_every_path_of_a_shared_object(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        _ = cli.backup(source, repo_dir)
+        key = hashlib.sha256(b"same\n").hexdigest()  # dup1.txt and sub/dup2.txt
+        (repo_dir / "objects" / key).unlink()
+
+        result = cli("verify", "-r", repo_dir)
+
+        assert "1 missing object(s)" in result.err  # counted once per object
+        assert "  ? dup1.txt" in result.err
+        assert "  ? sub/dup2.txt" in result.err
 
     def test_unknown_id(self, cli: Cli, repo_dir: Path):
         result = cli("verify", "deadbeef", "-r", repo_dir)

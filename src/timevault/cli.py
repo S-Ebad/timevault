@@ -1,10 +1,11 @@
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
 import cyclopts
 
-from timevault.repository import Repository
+from timevault.repository import ObjectProblem, Repository
 from timevault.snapshot import Snapshot
 
 app = cyclopts.App()
@@ -64,6 +65,14 @@ def list_snapshots(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
             print(snapshot)
 
 
+# ASCII on purpose: some terminals (e.g. Windows with redirected output) can't print other symbols
+_PROBLEM_SYMBOLS = {
+    ObjectProblem.DAMAGED: "!",
+    ObjectProblem.MISSING: "?",
+    ObjectProblem.UNREADABLE: "~",
+}
+
+
 @app.command
 def verify(id: SnapshotId | None = None, *, repo_dir: RepoPath = DEFAULT_REPO) -> None:
     repo = Repository(repo_dir)
@@ -83,11 +92,19 @@ def verify(id: SnapshotId | None = None, *, repo_dir: RepoPath = DEFAULT_REPO) -
         print(f"Verified {target}: all objects OK")
         return
 
-    print(f"Verified {target}: missing or damaged objects found", file=sys.stderr)
-    for key, paths in bad.items():
-        for path in paths:
-            print(f"  {path}  (object {key[:8]})", file=sys.stderr)
+    counts = Counter(b.problem for b in bad.values())
+    summary = ", ".join(f"{counts[p]} {p}" for p in ObjectProblem if counts[p])
+    print(f"Verified {target}: {summary} object(s)", file=sys.stderr)
 
+    for key, b in bad.items():
+        for path in b.paths:
+            print(
+                f"  {_PROBLEM_SYMBOLS[b.problem]} {path}  (object {key[:8]})",
+                file=sys.stderr,
+            )
+
+    legend = "  ".join(f"{_PROBLEM_SYMBOLS[p]} {p}" for p in ObjectProblem if counts[p])
+    print(f"  ({legend})", file=sys.stderr)
     sys.exit(1)
 
 
