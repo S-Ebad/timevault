@@ -19,10 +19,12 @@ class JsonSnapshotStore:
     _temp: Path  # .repo/temp
     _latest: Path  # .repo/LATEST
 
-    def __init__(self, snapshots: Path, temp: Path, latest: Path) -> None:
-        self._snapshots = snapshots
+    def __init__(self, root: Path, temp: Path) -> None:
+        self._snapshots = root / "snapshots"
         self._temp = temp
-        self._latest = latest
+        self._latest = root / "LATEST"
+
+        self._snapshots.mkdir(exist_ok=True)
 
     def save(self, snapshot: Snapshot) -> None:
         path = self._snapshots / f"{snapshot.id}.json"

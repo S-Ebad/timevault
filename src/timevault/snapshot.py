@@ -1,14 +1,9 @@
 import hashlib
-import json
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from types import MappingProxyType
-from typing import Self, TypedDict, cast, override
-
-from timevault.fs import fsync_dir
+from typing import Self, TypedDict, override
 
 
 class SnapshotData(TypedDict):
@@ -38,18 +33,6 @@ class Snapshot:
             cls._create_id(entries, created_at, message), created_at, entries, message
         )
 
-    @classmethod
-    def load(cls, path: Path) -> Self:
-        """Read a snapshot previously written by `save`."""
-        data: SnapshotData = cast(SnapshotData, json.loads(path.read_text()))
-
-        return cls(
-            entries=MappingProxyType(data["entries"]),
-            created_at=datetime.fromisoformat(data["created_at"]),
-            id=data["id"],
-            message=data["message"],
-        )
-
     # creates a SHA-256 hash of entries + created_at + (optionally) message
     @staticmethod
     def _create_id(
@@ -73,26 +56,6 @@ class Snapshot:
             update(message)
 
         return h.hexdigest()
-
-    def save(self, directory: Path, tmp_dir: Path) -> None:
-        """Write the snapshot to `directory/<id>.json`"""
-        path = directory / f"{self.id}.json"
-        tmp = tmp_dir / f"{self.id}.tmp"
-
-        data: SnapshotData = {
-            "id": self.id,
-            "created_at": self.created_at.isoformat(),
-            "entries": dict(self.entries),  # MappingProxyType isn't JSON-serializable
-            "message": self.message,
-        }
-
-        with tmp.open("w", encoding="utf-8") as file:
-            json.dump(data, file, separators=(",", ":"))
-            file.flush()
-            os.fsync(file.fileno())
-
-        _ = tmp.replace(path)  # atomic: never leaves a half-written snapshot
-        fsync_dir(directory)
 
     def data(self) -> SnapshotData:
         return {

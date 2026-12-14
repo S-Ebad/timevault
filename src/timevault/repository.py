@@ -1,16 +1,16 @@
 import hashlib
-import os
 import re
 import stat
 from collections import defaultdict
-from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
 
 from timevault import errors
 from timevault.fs import fsync_dir, fsync_file
+from timevault.jsonstore import JsonSnapshotStore
 from timevault.snapshot import Snapshot
+from timevault.snapshotstore import SnapshotStore
 
 MiB = 1024 * 1024
 _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
@@ -46,10 +46,9 @@ class Repository:
     _path: Path
     _objects: Path
     _temp: Path
-    _snapshots: Path
     _exclude: set[str]  # excluded files/dir
 
-    _latest: Path  # HEAD
+    _snapshot_store: SnapshotStore
 
     @staticmethod
     def _is_repo(path: Path) -> bool:
@@ -81,11 +80,12 @@ class Repository:
         self._path = path.resolve()
         self._objects = self._path / "objects"
         self._temp = self._path / "tmp"
-        self._snapshots = self._path / "snapshots"
-        self._latest = self._path / "LATEST"
         self._exclude = set()
 
-        for folder in (self._objects, self._temp, self._snapshots):
+        # for now, It'll always be JsonSnapshotStore
+        self._snapshot_store = JsonSnapshotStore(self._path, self._temp)
+
+        for folder in (self._objects, self._temp):
             folder.mkdir(exist_ok=True)
 
     @property
@@ -137,9 +137,8 @@ class Repository:
         fsync_dir(self._objects)
 
         snapshot = Snapshot.create(manifest, message=message)
-        snapshot.save(self._snapshots, self._temp)
+        self._snapshot_store.save(snapshot)
 
-        self._set_latest(snapshot.id)
         return snapshot
 
     def _store(self, src: Path) -> str:
@@ -192,34 +191,6 @@ class Repository:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _set_latest(self, snapshot_id: str) -> None:
-        tmp = self._temp / "LATEST.tmp"
-
-        with tmp.open("w") as f:
-            _ = f.write(snapshot_id)
-            f.flush()
-            os.fsync(f.fileno())
-
-        _ = tmp.replace(self._latest)
-        fsync_dir(self._path)
-
-    def _rebuild_latest(self) -> Snapshot | None:
-        """Slow path for repos created before LATEST existed."""
-        latest = max(
-            map(Snapshot.load, self._snapshots.iterdir()),
-            key=attrgetter("created_at"),
-            default=None,
-        )
-
-        if latest is not None:
-            self._set_latest(latest.id)
-        else:
-            # a repo with no snapshots and a stale LATEST will always call "_rebuild_latest".
-            # So get rid of the stale LATEST
-            self._latest.unlink(missing_ok=True)
-
-        return latest
-
     def verify(self, snapshot: Snapshot | None = None) -> dict[str, list[str]]:
         """Map each missing or damaged object's hash to the paths that use it.
 
@@ -255,30 +226,17 @@ class Repository:
         if not self.is_valid_id(id):
             raise errors.InvalidIdError(id)
 
-        matches = [p for p in self._snapshots.iterdir() if p.name.startswith(id)]
-        if len(matches) > 1:
-            raise errors.AmbiguousIdError(f"id '{id}' matches {len(matches)} snapshots")
-
-        return Snapshot.load(matches[0]) if matches else None
+        return self._snapshot_store.get(id)
 
     def latest_snapshot(self) -> Snapshot | None:
         """Gets the latest snapshot
 
         Returns Snapshot or None if there are no snapshots"""
-        try:
-            snapshot_id = self._latest.read_text().strip()
 
-            return Snapshot.load(
-                self._snapshots / f"{snapshot_id}.json"
-            )  # if it is stale, it'll throw FileNotFoundError, then _rebuild_latest will be called
-        except FileNotFoundError:
-            return self._rebuild_latest()
+        return self._snapshot_store.latest()
 
     def list_snapshots(self) -> list[Snapshot]:
-        return sorted(
-            map(Snapshot.load, self._snapshots.iterdir()),
-            key=attrgetter("created_at"),
-        )
+        return self._snapshot_store.list_snapshots()
 
     def exclude(self, *names: str) -> None:
         """Exclude any file or directory with these exact names, at any depth (e.g. ".git")"""
