@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # also allow running it by hand from the Actions tab
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false # let both OSes finish, so one failing doesn't hide the other
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      # Python version comes from .python-version; --locked fails if uv.lock is out of date
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run tests
+        run: uv run pytest
+        env:
+          # warn (and, via pyproject's filterwarnings, fail) on any text I/O without an explicit encoding
+          PYTHONWARNDEFAULTENCODING: "1"
