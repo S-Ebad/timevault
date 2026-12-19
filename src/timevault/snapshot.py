@@ -82,9 +82,9 @@ class Snapshot:
     def __str__(self) -> str:
         when = self.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
         count = len(self.entries)
-        files = f"{count} file" if count == 1 else f"{count} files"
+        noun = "file" if count == 1 else "files"
 
-        return f"{self.id[:8]}  {when}  {files:>11}  {self.message or '(no message)'}"
+        return f"{self.id[:8]}  {when}  {count:>5} {noun:<5}  {self.message or '(no message)'}"
 
     @override
     def __repr__(self):
