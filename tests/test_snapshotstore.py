@@ -139,6 +139,13 @@ class TestList:
 
         assert len(store.list_snapshots()) == 5
 
+    def test_lists_snapshots_with_no_files(self, store: SnapshotStore):
+        empty, full = make_snapshot({}), make_snapshot()
+        store.save(empty)
+        store.save(full)
+
+        assert store.list_snapshots() == [empty, full]
+
 
 class TestLatest:
     def test_only_snapshot_is_latest(self, store: SnapshotStore):

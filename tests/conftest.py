@@ -6,16 +6,18 @@ from pathlib import Path
 
 import pytest
 
+from timevault.databasestore import SqliteSnapshotStore
 from timevault.jsonstore import JsonSnapshotStore
 from timevault.repository import Repository
 from timevault.snapshotstore import SnapshotStore
 
 type StoreFactory = Callable[[Path], SnapshotStore]
 
-# Every SnapshotStore implementation, by name. Add SqliteStore here (Phase 5d) and
-# every test that uses the `store` fixture runs against it too.
+# Every SnapshotStore implementation, by name: every test that uses the `store`
+# fixture runs once against each of them.
 STORE_FACTORIES: dict[str, StoreFactory] = {
     "json": lambda root: JsonSnapshotStore(root, root / "tmp"),
+    "sqlite": SqliteSnapshotStore,
 }
 
 
