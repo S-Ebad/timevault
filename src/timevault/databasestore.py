@@ -155,7 +155,7 @@ class SqliteSnapshotStore:
             row = cast(
                 RawSnapshotRow | None,
                 conn.execute(
-                    "SELECT * FROM snapshots ORDER BY created_at DESC LIMIT 1"
+                    "SELECT id, created_at, message FROM snapshots ORDER BY created_at DESC, id DESC LIMIT 1"
                 ).fetchone(),
             )
 
