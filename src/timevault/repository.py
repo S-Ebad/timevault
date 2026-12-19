@@ -91,7 +91,7 @@ class Repository:
 
         return cls(path)
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, store: SnapshotStore | None = None):
         """Open an existing repository"""
         if not self._is_repo(path):
             raise errors.RepositoryNotFoundError(path)
@@ -101,8 +101,12 @@ class Repository:
         self._temp = self._path / "tmp"
         self._exclude = set()
 
-        # for now, It'll always be JsonSnapshotStore
-        self._snapshot_store = JsonSnapshotStore(self._path, self._temp)
+        if store is None:
+            # for now I'll stick with Json. Until configuration is out, databse snapshot store won't be able to be used because
+            # there's no way to differentiate between a repo that uses json or databse
+            self._snapshot_store = JsonSnapshotStore(self._path, self._temp)
+        else:
+            self._snapshot_store = store
 
         for folder in (self._objects, self._temp):
             folder.mkdir(exist_ok=True)
