@@ -5,6 +5,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple, cast
 
+from timevault import errors
 from timevault.snapshot import Snapshot
 
 type RawJoinedRow = tuple[str, str, str | None, str | None, str | None]
@@ -84,11 +85,13 @@ class SqliteSnapshotStore:
         """Insert the snapshot and all its entries in one transaction."""
 
         with self._connect() as conn, conn:
-
-            _ = conn.execute(
-                "INSERT INTO snapshots (id, created_at, message) VALUES (?, ?, ?)",
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO snapshots (id, created_at, message) VALUES (?, ?, ?)",
                 (snapshot.id, snapshot.created_at.isoformat(), snapshot.message),
             )
+
+            if cursor.rowcount == 0:
+                return  # already saved: the id is a hash of the contents, so it's identical
 
             _ = conn.executemany(
                 "INSERT INTO entries (snapshot_id, path, hash) VALUES (?, ?, ?)",
@@ -132,20 +135,29 @@ class SqliteSnapshotStore:
         )
 
     def get(self, id: str) -> Snapshot | None:
-        """Return the snapshot with this id, or `None` if there isn't one."""
+        """Return the snapshot whose id starts with `id`, or `None` if there isn't one.
+
+        Raises `AmbiguousIdError` if more than one snapshot matches.
+        """
 
         with self._connect() as conn:
-            row = cast(
-                RawSnapshotRow | None,
+            rows = cast(
+                list[RawSnapshotRow],
                 conn.execute(
-                    "SELECT id, created_at, message FROM snapshots WHERE id = ?", (id,)
-                ).fetchone(),
+                    "SELECT id, created_at, message FROM snapshots WHERE id GLOB ? LIMIT 2",
+                    (f"{id}*",),
+                ).fetchall(),
             )
+
+            if len(rows) > 1:
+                raise errors.AmbiguousIdError(
+                    f"id '{id}' matches more than one snapshot"
+                )
 
             return (
                 None
-                if row is None
-                else self._snapshot_with_fetched_entries(conn, SnapshotRow(*row))
+                if not rows
+                else self._snapshot_with_fetched_entries(conn, SnapshotRow(*rows[0]))
             )
 
     def latest(self) -> Snapshot | None:
