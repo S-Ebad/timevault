@@ -10,8 +10,8 @@ from typing import Self
 from uuid import uuid4
 
 from timevault import errors
+from timevault.databasestore import SqliteSnapshotStore
 from timevault.fs import fsync_dir, fsync_file
-from timevault.jsonstore import JsonSnapshotStore
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
 
@@ -91,7 +91,7 @@ class Repository:
 
         return cls(path)
 
-    def __init__(self, path: Path, store: SnapshotStore | None = None):
+    def __init__(self, path: Path):
         """Open an existing repository"""
         if not self._is_repo(path):
             raise errors.RepositoryNotFoundError(path)
@@ -101,12 +101,7 @@ class Repository:
         self._temp = self._path / "tmp"
         self._exclude = set()
 
-        if store is None:
-            # for now I'll stick with Json. Until configuration is out, databse snapshot store won't be able to be used because
-            # there's no way to differentiate between a repo that uses json or databse
-            self._snapshot_store = JsonSnapshotStore(self._path, self._temp)
-        else:
-            self._snapshot_store = store
+        self._snapshot_store = SqliteSnapshotStore(self._path)
 
         for folder in (self._objects, self._temp):
             folder.mkdir(exist_ok=True)

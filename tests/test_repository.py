@@ -86,8 +86,9 @@ class TestCreate:
 
     def test_creates_layout(self, tmp_path: Path):
         _ = Repository.create(tmp_path / "repo")
-        for folder in ("objects", "snapshots", "tmp"):
+        for folder in ("objects", "tmp"):
             assert (tmp_path / "repo" / folder).is_dir()
+        assert (tmp_path / "repo" / "index.db").is_file()
 
     def test_twice_raises(self, tmp_path: Path):
         _ = Repository.create(tmp_path / "repo")
@@ -124,12 +125,12 @@ class TestOpen:
             _ = Repository(tmp_path)
 
     def test_recreates_missing_folders(self, repo: Repository):
-        for folder in ("objects", "snapshots", "tmp"):
+        for folder in ("objects", "tmp"):
             (repo.path / folder).rmdir()
 
         _ = Repository(repo.path)
 
-        for folder in ("objects", "snapshots", "tmp"):
+        for folder in ("objects", "tmp"):
             assert (repo.path / folder).is_dir()
 
 

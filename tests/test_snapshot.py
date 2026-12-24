@@ -79,7 +79,7 @@ class TestData:
         }
 
     def test_entries_is_a_plain_dict(self):
-        # MappingProxyType can't be serialised by json/orjson
+        # MappingProxyType can't be serialised by json
         assert type(make_snapshot().to_data()["entries"]) is dict
 
     def test_created_at_round_trips(self):

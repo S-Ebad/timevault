@@ -1,8 +1,7 @@
 """The SnapshotStore contract: behaviour every store must share.
 
-Each test takes the `store` fixture, so it runs once per store in
-`conftest.STORE_FACTORIES`. Format-specific tests go in that store's own file
-(e.g. test_jsonstore.py).
+Each test takes the `store` fixture. SQLite-specific tests are in
+test_sqlitestore.py.
 """
 
 import pytest

@@ -5,7 +5,9 @@ installed command uses, so error handling is covered too.
 """
 
 import io
+import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -169,9 +171,8 @@ class TestList:
 
     def test_snapshot_edited_by_hand(self, cli: Cli, repo_dir: Path, source: Path):
         id = cli.backup(source, repo_dir, "-m", "original")
-        path = next((repo_dir / "snapshots").glob(f"{id}*.json"))
-        edited = path.read_text(encoding="utf-8").replace("original", "edited")
-        _ = path.write_text(edited, encoding="utf-8")
+        with closing(sqlite3.connect(repo_dir / "index.db")) as db, db:
+            _ = db.execute("UPDATE snapshots SET message = 'edited'")
 
         result = cli("list", "-r", repo_dir)
 
