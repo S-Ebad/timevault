@@ -52,6 +52,7 @@ class Cli:
         """Back up `source` and return the new snapshot's short id."""
         result = self("backup", source, "-r", repo_dir, *extra)
         assert result.code == 0, result.err
+        assert result.out.startswith("Created snapshot "), result.out
         return result.out.split()[-1]
 
 
@@ -123,6 +124,15 @@ class TestBackup:
         assert result.out.startswith("Created snapshot ")
         assert len(result.out.split()[-1]) == 8
 
+    def test_unchanged_saves_nothing(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir)
+
+        result = cli("backup", source, "-r", repo_dir, "-m", "again")
+
+        assert result.code == 0
+        assert result.out == f"No changes since snapshot {id}, nothing saved\n"
+        assert len(cli("list", "-r", repo_dir).out.splitlines()) == 1
+
     def test_message(self, cli: Cli, repo_dir: Path, source: Path):
         _ = cli.backup(source, repo_dir, "-m", "nightly")
         assert "nightly" in cli("list", "-r", repo_dir).out
@@ -159,6 +169,7 @@ class TestList:
         self, cli: Cli, repo_dir: Path, source: Path
     ):
         first = cli.backup(source, repo_dir, "-m", "first")
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         second = cli.backup(source, repo_dir, "-m", "second")
 
         lines = cli("list", "-r", repo_dir).out.splitlines()
@@ -179,6 +190,90 @@ class TestList:
         assert result.code == 1
         assert f"Snapshot {id} doesn't match its contents" in result.err
         assert "Traceback" not in result.err
+
+
+class TestStatus:
+    def test_no_snapshots_shows_new_folders_once(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        result = cli("status", source, "-r", repo_dir, "-e", ".git")
+
+        assert result.code == 0
+        assert result.out.splitlines() == [
+            "+ a.txt",
+            "+ dup1.txt",
+            "+ empty.txt",
+            "+ sub/",
+            "6 added",  # still counts files, not lines
+        ]
+
+    def test_new_folder_inside_a_known_one(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        _ = cli.backup(source, repo_dir)
+        (source / "sub" / "new" / "deeper").mkdir(parents=True)
+        _ = (source / "sub" / "new" / "x.txt").write_text("x", encoding="utf-8")
+        _ = (source / "sub" / "new" / "deeper" / "y.txt").write_text(
+            "y", encoding="utf-8"
+        )
+        _ = (source / "sub" / "z.txt").write_text("z", encoding="utf-8")
+
+        result = cli("status", source, "-r", repo_dir)
+
+        assert result.out.splitlines() == [
+            "+ sub/new/",
+            "+ sub/z.txt",
+            "3 added",
+        ]
+
+    def test_removed_folder_lists_every_file(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        _ = cli.backup(source, repo_dir)
+        (source / "sub" / "deeper" / "c.txt").unlink()
+        (source / "sub" / "deeper").rmdir()
+
+        result = cli("status", source, "-r", repo_dir)
+
+        assert result.out.splitlines() == ["- sub/deeper/c.txt", "1 removed"]
+
+    def test_clean(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli.backup(source, repo_dir)
+
+        result = cli("status", source, "-r", repo_dir)
+
+        assert result.code == 0
+        assert result.out == "No changes\n"
+
+    def test_each_kind_of_change_sorted_by_path(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        _ = cli.backup(source, repo_dir)
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
+        _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+        (source / "sub" / "b.txt").unlink()
+
+        result = cli("status", source, "-r", repo_dir)
+
+        assert result.code == 0
+        assert result.out.splitlines() == [
+            "~ a.txt",
+            "+ new.txt",
+            "- sub/b.txt",
+            "1 added, 1 changed, 1 removed",
+        ]
+
+    def test_stores_nothing(self, cli: Cli, repo_dir: Path, source: Path):
+        _ = cli("status", source, "-r", repo_dir)
+
+        assert list((repo_dir / "objects").iterdir()) == []
+        assert cli("list", "-r", repo_dir).code == 1  # "No snapshots"
+
+    def test_missing_source_fails(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+        result = cli("status", tmp_path / "missing", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "doesn't exist" in result.err
 
 
 class TestRestore:

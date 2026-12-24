@@ -174,14 +174,37 @@ class TestBackup:
 
         assert set((repo.path / "objects").iterdir()) == before
 
-    def test_unchanged_backup_still_makes_a_snapshot(
-        self, repo: Repository, source: Path
+    def test_unchanged_backup_saves_no_snapshot(self, repo: Repository, source: Path):
+        first = repo.create_snapshot(source)
+        second = repo.create_snapshot(source, message="ignored")
+
+        assert second == first
+        assert repo.list_snapshots() == [first]
+
+    def test_first_backup_of_an_empty_folder_is_saved(
+        self, repo: Repository, tmp_path: Path
+    ):
+        (tmp_path / "empty").mkdir()
+        snapshot = repo.create_snapshot(tmp_path / "empty")
+        assert repo.list_snapshots() == [snapshot]
+
+    @pytest.mark.parametrize("change", ["add", "edit", "remove"])
+    def test_any_change_saves_a_snapshot(
+        self, repo: Repository, source: Path, change: str
     ):
         first = repo.create_snapshot(source)
+        match change:
+            case "add":
+                _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+            case "edit":
+                _ = (source / "a.txt").write_text("edited\n", encoding="utf-8")
+            case _:
+                (source / "a.txt").unlink()
+
         second = repo.create_snapshot(source)
 
-        assert first.id != second.id
-        assert len(repo.list_snapshots()) == 2
+        assert second != first
+        assert repo.list_snapshots() == [first, second]
 
     def test_changed_file_gets_new_object(self, repo: Repository, source: Path):
         first = repo.create_snapshot(source)
@@ -308,6 +331,85 @@ class TestExclude:
     def test_name_not_present_is_harmless(self, repo: Repository, source: Path):
         repo.exclude("does-not-exist")
         assert set(repo.create_snapshot(source).entries) == set(read_tree(source))
+
+
+class TestStatus:
+    def test_empty_repo_counts_every_file_as_added(
+        self, repo: Repository, source: Path
+    ):
+        changes = repo.status(source)
+
+        assert changes.added == set(read_tree(source))
+        assert not changes.changed
+        assert not changes.removed
+
+    def test_no_changes_after_backup(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        assert not repo.status(source)
+
+    def test_each_kind_of_change(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
+        _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+        (source / "sub" / "b.txt").unlink()
+
+        changes = repo.status(source)
+
+        assert changes.added == {"new.txt"}
+        assert changes.changed == {"a.txt"}
+        assert changes.removed == {"sub/b.txt"}
+
+    def test_moved_file_is_removed_and_added(self, repo: Repository, source: Path):
+        _ = repo.create_snapshot(source)
+        _ = (source / "a.txt").rename(source / "sub" / "a.txt")
+
+        changes = repo.status(source)
+
+        assert changes.removed == {"a.txt"}
+        assert changes.added == {"sub/a.txt"}
+
+    def test_against_an_older_snapshot(self, repo: Repository, source: Path):
+        first = repo.create_snapshot(source)
+        _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+        _ = repo.create_snapshot(source)
+
+        assert not repo.status(source)
+        assert repo.status(source, first).added == {"new.txt"}
+
+    def test_honours_excludes(self, repo: Repository, source: Path):
+        repo.exclude(".git")
+        _ = repo.create_snapshot(source)
+        _ = (source / ".git" / "index").write_text("x", encoding="utf-8")
+
+        assert not repo.status(source)
+
+    def test_stores_nothing(self, repo: Repository, source: Path):
+        _ = repo.status(source)
+
+        assert list((repo.path / "objects").iterdir()) == []
+        assert repo.list_snapshots() == []
+
+    def test_missing_source_raises(self, repo: Repository, tmp_path: Path):
+        with pytest.raises(errors.SourceNotFoundError):
+            _ = repo.status(tmp_path / "missing")
+
+    @needs_permissions
+    def test_unreadable_file_raises(self, repo: Repository, source: Path):
+        (source / "a.txt").chmod(0)
+        try:
+            with pytest.raises(errors.UnreadableFilesError):
+                _ = repo.status(source)
+        finally:
+            (source / "a.txt").chmod(0o644)
+
+    def test_backup_saves_nothing_when_status_is_clean(
+        self, repo: Repository, source: Path
+    ):
+        first = repo.create_snapshot(source)
+        assert not repo.status(source)
+
+        assert repo.create_snapshot(source) == first
+        assert repo.list_snapshots() == [first]
 
 
 class TestRestore:
@@ -570,6 +672,7 @@ class TestLookups:
 
     def test_latest_is_newest(self, repo: Repository, source: Path):
         _ = repo.create_snapshot(source)
+        _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         newest = repo.create_snapshot(source)
         assert repo.latest_snapshot() == newest
 
@@ -577,7 +680,11 @@ class TestLookups:
         assert repo.list_snapshots() == []
 
     def test_list_oldest_first(self, repo: Repository, source: Path):
-        snapshots = [repo.create_snapshot(source) for _ in range(3)]
+        snapshots: list[Snapshot] = []
+        for i in range(3):
+            _ = (source / "a.txt").write_text(f"version {i}\n", encoding="utf-8")
+            snapshots.append(repo.create_snapshot(source))
+
         assert repo.list_snapshots() == snapshots
 
     def test_reopened_repo_sees_snapshots(self, repo: Repository, source: Path):
