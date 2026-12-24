@@ -7,6 +7,7 @@ import cyclopts
 
 from timevault.repository import ObjectProblem, Repository
 from timevault.snapshot import Snapshot
+from timevault.status import Change
 
 app = cyclopts.App()
 DEFAULT_REPO = Path(".repo")
@@ -45,11 +46,13 @@ def backup(
     repo = Repository(repo_dir)
     repo.exclude(*exclude)
 
-    snapshot = repo.create_snapshot(
-        src,
-        message=message,
-    )
-    print(f"Created snapshot {snapshot.id[:8]}")
+    previous = repo.latest_snapshot()
+    snapshot = repo.create_snapshot(src, message=message)
+
+    if previous is not None and snapshot.id == previous.id:
+        print(f"No changes since snapshot {snapshot.id[:8]}, nothing saved")
+    else:
+        print(f"Created snapshot {snapshot.id[:8]}")
 
 
 @app.command(name="list")
@@ -106,6 +109,29 @@ def verify(id: SnapshotId | None = None, *, repo_dir: RepoPath = DEFAULT_REPO) -
     legend = "  ".join(f"{_PROBLEM_SYMBOLS[p]} {p}" for p in ObjectProblem if counts[p])
     print(f"  ({legend})", file=sys.stderr)
     sys.exit(1)
+
+
+@app.command
+def status(
+    src: Path = Path("."),  # pyright: ignore[reportCallInDefaultInitializer]
+    *,
+    exclude: Excludes = (),
+    repo_dir: RepoPath = DEFAULT_REPO,
+) -> None:
+    """Show what a backup of SRC would record since the latest snapshot."""
+    repo = Repository(repo_dir)
+    repo.exclude(*exclude)
+
+    changes = repo.status(src)
+
+    if not changes:
+        print("No changes")
+        return
+
+    for path, change in changes.by_path(collapse_new_dirs=True):
+        print(f"{change.symbol} {path}")
+
+    print(", ".join(f"{len(changes.of(c))} {c}" for c in Change if changes.of(c)))
 
 
 def _restore(repo: Repository, snapshot: Snapshot, dest: Path) -> None:

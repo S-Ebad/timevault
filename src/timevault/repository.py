@@ -3,6 +3,7 @@ import os
 import re
 import stat
 from collections import defaultdict
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -13,6 +14,7 @@ from timevault import errors
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
+from timevault.status import Changes
 
 MiB = 1024 * 1024
 _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
@@ -58,6 +60,12 @@ def copy_and_hash(src: Path, dst: Path) -> str:
             h.update(chunk)
 
     return h.hexdigest()
+
+
+def _digest(path: Path) -> str:
+    """SHA-256 hex digest of the file at `path`, read in chunks."""
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 class Repository:
@@ -109,8 +117,17 @@ class Repository:
     def path(self) -> Path:
         return self._path
 
-    def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
-        """Creates and returns a snapshot. It backs up the snapshot before returning it"""
+    def _files(
+        self, directory: Path, unreadable: list[OSError]
+    ) -> Iterator[tuple[str, Path]]:
+        """Yield (relative posix path, source path) for every regular file to back up.
+
+        Skips excluded names, the repository itself, symlinks and special files
+        (FIFOs, sockets, devices). Files that can't even be looked at are added to
+        `unreadable` instead. Raises if `directory` is missing or not a folder; being
+        a generator, it only checks once the loop starts.
+        """
+
         if not directory.exists():
             raise errors.SourceNotFoundError(directory)
 
@@ -118,9 +135,6 @@ class Repository:
             raise errors.SourceNotADirectoryError(directory)
 
         directory = directory.resolve()
-        manifest: dict[str, str] = {}
-
-        unreadable_errors: list[OSError] = []
 
         for root, dirs, files in directory.walk():
             dirs[:] = [
@@ -129,29 +143,64 @@ class Repository:
             prefix = root.relative_to(directory)
 
             for name in files:
-                if name in self._exclude:  # excluded
+                if name in self._exclude:
                     continue
 
                 src = root / name
 
                 try:
-                    st = src.lstat()
-
-                    if not stat.S_ISREG(st.st_mode):
-                        # skips symlinks, FIFOs, sockets, devices
-                        continue
-
-                    manifest[(prefix / name).as_posix()] = self._store(src)
+                    is_regular = stat.S_ISREG(src.lstat().st_mode)
                 except OSError as e:
-                    unreadable_errors.append(e)
+                    unreadable.append(e)
+                    continue
 
-        if unreadable_errors:
+                if is_regular:
+                    yield (prefix / name).as_posix(), src
+
+    def _scan(self, directory: Path) -> dict[str, str]:
+        """{path: hash} of what a backup of `directory` would record, storing nothing."""
+        manifest: dict[str, str] = {}
+        unreadable: list[OSError] = []
+
+        for rel, src in self._files(directory, unreadable):
+            try:
+                manifest[rel] = _digest(src)
+            except OSError as e:
+                unreadable.append(e)
+
+        if unreadable:
             raise errors.UnreadableFilesError(
-                f"couldn't read {len(unreadable_errors)} path(s)", unreadable_errors
+                f"couldn't read {len(unreadable)} path(s)", unreadable
+            )
+
+        return manifest
+
+    def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
+        """Back up `directory` and return its snapshot.
+
+        If nothing changed since the latest snapshot, no new snapshot is saved
+        (whatever the message) and the latest one is returned instead.
+        """
+        manifest: dict[str, str] = {}
+        unreadable: list[OSError] = []
+
+        for rel, src in self._files(directory, unreadable):
+            try:
+                manifest[rel] = self._store(src)
+            except OSError as e:
+                unreadable.append(e)
+
+        if unreadable:
+            raise errors.UnreadableFilesError(
+                f"couldn't read {len(unreadable)} path(s)", unreadable
             )
 
         # make all new object names durable before a snapshot refers to them
         fsync_dir(self._objects)
+
+        latest = self.latest_snapshot()
+        if latest is not None and not Changes.between(latest.entries, manifest):
+            return latest
 
         snapshot = Snapshot.create(manifest, message=message)
         self._snapshot_store.save(snapshot)
@@ -247,8 +296,7 @@ class Repository:
     def _check_object(self, key: str) -> ObjectProblem | None:
         """What's wrong with object `key`, or None if its contents match its hash."""
         try:
-            with (self._objects / key).open("rb") as f:
-                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            digest = _digest(self._objects / key)
         except FileNotFoundError:
             return ObjectProblem.MISSING
         except OSError:
@@ -276,6 +324,17 @@ class Repository:
 
     def list_snapshots(self) -> list[Snapshot]:
         return self._snapshot_store.list_snapshots()
+
+    def status(self, directory: Path, snapshot: Snapshot | None = None) -> Changes:
+        """What changed in `directory` since `snapshot` (default: the latest).
+
+        Stores nothing. With no snapshots yet, every file counts as added.
+        Raises `UnreadableFilesError` if any file can't be read.
+        """
+        base = snapshot if snapshot is not None else self.latest_snapshot()
+        old: Mapping[str, str] = base.entries if base is not None else {}
+
+        return Changes.between(old, self._scan(directory))
 
     def exclude(self, *names: str) -> None:
         """Exclude any file or directory with these exact names, at any depth (e.g. ".git")"""
