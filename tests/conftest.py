@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from timevault.databasestore import SqliteSnapshotStore
 from timevault.repository import Repository
 from timevault.snapshotstore import SnapshotStore
 
@@ -13,7 +12,7 @@ from timevault.snapshotstore import SnapshotStore
 @pytest.fixture
 def store(tmp_path: Path) -> SnapshotStore:
     """An empty snapshot store."""
-    return SqliteSnapshotStore(tmp_path)
+    return SnapshotStore(tmp_path)
 
 
 @pytest.fixture

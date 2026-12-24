@@ -10,7 +10,6 @@ from typing import Self
 from uuid import uuid4
 
 from timevault import errors
-from timevault.databasestore import SqliteSnapshotStore
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
@@ -101,7 +100,7 @@ class Repository:
         self._temp = self._path / "tmp"
         self._exclude = set()
 
-        self._snapshot_store = SqliteSnapshotStore(self._path)
+        self._snapshot_store = SnapshotStore(self._path)
 
         for folder in (self._objects, self._temp):
             folder.mkdir(exist_ok=True)
