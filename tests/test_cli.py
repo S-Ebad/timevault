@@ -382,3 +382,51 @@ class TestEncoding:
         stdout.flush()
 
         assert "ünïcødé ✓" in raw.getvalue().decode("utf-8")
+
+
+class TestUnexpectedOSError:
+    """OS errors we don't translate ourselves print one line instead of a traceback."""
+
+    @staticmethod
+    def fail_init(monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+        def create(_path: Path) -> Repository:
+            raise error
+
+        monkeypatch.setattr(Repository, "create", create)
+
+    def test_reason_and_path(
+        self, cli: Cli, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        self.fail_init(monkeypatch, PermissionError(13, "Permission denied", "locked"))
+
+        result = cli("init", "-r", tmp_path / "repo")
+
+        assert result.code == 1
+        assert result.err == "error: Permission denied: locked\n"
+
+    def test_without_a_path(
+        self, cli: Cli, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        self.fail_init(monkeypatch, OSError(28, "No space left on device"))
+
+        result = cli("init", "-r", tmp_path / "repo")
+
+        assert result.code == 1
+        assert result.err == "error: No space left on device\n"
+
+    def test_two_paths(self, cli: Cli, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        self.fail_init(
+            monkeypatch,
+            OSError(18, "Invalid cross-device link", "a", None, "b"),  # 4th: winerror
+        )
+
+        result = cli("init", "-r", tmp_path / "repo")
+
+        assert result.err == "error: Invalid cross-device link: a -> b\n"
+
+    def test_real_error_from_the_filesystem(self, cli: Cli, tmp_path: Path):
+        result = cli("init", "-r", tmp_path / "no" / "such" / "parent")
+
+        assert result.code == 1
+        assert result.err.startswith("error: ")
+        assert "Traceback" not in result.err
