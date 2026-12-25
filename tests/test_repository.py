@@ -2,12 +2,13 @@
 
 import hashlib
 import os
+import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.helpers import read_tree
+from tests.helpers import entry, read_tree
 from timevault import errors
 from timevault.repository import (
     BadObject,
@@ -141,13 +142,13 @@ class TestBackup:
 
     def test_entries_point_at_content_hashes(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        for path, key in snapshot.entries.items():
-            assert key == sha256((source / path).read_bytes())
+        for path, e in snapshot.entries.items():
+            assert e.hash == sha256((source / path).read_bytes())
 
     def test_objects_hold_file_contents(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        for path, key in snapshot.entries.items():
-            assert (repo.path / "objects" / key).read_bytes() == (
+        for path, e in snapshot.entries.items():
+            assert (repo.path / "objects" / e.hash).read_bytes() == (
                 source / path
             ).read_bytes()
 
@@ -159,9 +160,11 @@ class TestBackup:
     def test_identical_files_share_one_object(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
 
-        assert snapshot.entries["dup1.txt"] == snapshot.entries["sub/dup2.txt"]
+        assert (
+            snapshot.entries["dup1.txt"].hash == snapshot.entries["sub/dup2.txt"].hash
+        )
         assert len(list((repo.path / "objects").iterdir())) == len(
-            set(snapshot.entries.values())
+            {e.hash for e in snapshot.entries.values()}
         )
 
     def test_unchanged_backup_stores_no_new_objects(
@@ -206,14 +209,43 @@ class TestBackup:
         assert second != first
         assert repo.list_snapshots() == [first, second]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows ignores chmod")
+    def test_new_permissions_save_a_snapshot(self, repo: Repository, source: Path):
+        first = repo.create_snapshot(source)
+        (source / "a.txt").chmod(0o755)
+
+        second = repo.create_snapshot(source)
+
+        assert second.entries["a.txt"].mode == 0o755
+        assert repo.list_snapshots() == [first, second]
+
+    def test_new_mtime_alone_saves_nothing(self, repo: Repository, source: Path):
+        first = repo.create_snapshot(source)
+        os.utime(source / "a.txt", ns=(0, 0))
+
+        assert repo.create_snapshot(source) == first
+        assert repo.list_snapshots() == [first]
+
+    def test_entries_record_size_mtime_and_permissions(
+        self, repo: Repository, source: Path
+    ):
+        st = (source / "a.txt").stat()
+        e = repo.create_snapshot(source).entries["a.txt"]
+
+        assert (e.size, e.mtime_ns, e.mode) == (
+            st.st_size,
+            st.st_mtime_ns,
+            stat.S_IMODE(st.st_mode),
+        )
+
     def test_changed_file_gets_new_object(self, repo: Repository, source: Path):
         first = repo.create_snapshot(source)
         _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
 
         second = repo.create_snapshot(source)
 
-        assert first.entries["a.txt"] != second.entries["a.txt"]
-        assert first.entries["sub/b.txt"] == second.entries["sub/b.txt"]
+        assert first.entries["a.txt"].hash != second.entries["a.txt"].hash
+        assert first.entries["sub/b.txt"].hash == second.entries["sub/b.txt"].hash
 
     def test_message_is_kept(self, repo: Repository, source: Path):
         assert repo.create_snapshot(source, message="nightly").message == "nightly"
@@ -491,7 +523,7 @@ class TestRestore:
         self, repo: Repository, source: Path, tmp_path: Path
     ):
         snapshot = repo.create_snapshot(source)
-        damage(repo.path / "objects" / snapshot.entries["a.txt"])
+        damage(repo.path / "objects" / snapshot.entries["a.txt"].hash)
 
         with pytest.raises(errors.CorruptObjectError):
             repo.restore(snapshot, tmp_path / "out")
@@ -502,7 +534,7 @@ class TestRestore:
         self, repo: Repository, source: Path, tmp_path: Path
     ):
         snapshot = repo.create_snapshot(source)
-        damage(repo.path / "objects" / snapshot.entries["a.txt"])
+        damage(repo.path / "objects" / snapshot.entries["a.txt"].hash)
 
         with pytest.raises(errors.CorruptObjectError):
             repo.restore(snapshot, tmp_path / "out")
@@ -511,7 +543,7 @@ class TestRestore:
         self, repo: Repository, source: Path, tmp_path: Path
     ):
         snapshot = repo.create_snapshot(source)
-        (repo.path / "objects" / snapshot.entries["a.txt"]).unlink()
+        (repo.path / "objects" / snapshot.entries["a.txt"].hash).unlink()
 
         with pytest.raises(errors.CorruptObjectError):
             repo.restore(snapshot, tmp_path / "out")
@@ -520,7 +552,7 @@ class TestRestore:
         "bad_path", ["../escape.txt", "sub/../../escape.txt", "/etc/escape.txt"]
     )
     def test_unsafe_paths_raise(self, repo: Repository, tmp_path: Path, bad_path: str):
-        snapshot = Snapshot.create({bad_path: "0" * 64})
+        snapshot = Snapshot.create({bad_path: entry()})
 
         with pytest.raises(errors.UnsafePathError):
             repo.restore(snapshot, tmp_path / "out")
@@ -538,14 +570,14 @@ class TestVerify:
 
     def test_damaged_object(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        key = snapshot.entries["a.txt"]
+        key = snapshot.entries["a.txt"].hash
         damage(repo.path / "objects" / key)
 
         assert repo.verify() == {key: BadObject(ObjectProblem.DAMAGED, ("a.txt",))}
 
     def test_missing_object(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        key = snapshot.entries["a.txt"]
+        key = snapshot.entries["a.txt"].hash
         (repo.path / "objects" / key).unlink()
 
         assert repo.verify() == {key: BadObject(ObjectProblem.MISSING, ("a.txt",))}
@@ -554,7 +586,7 @@ class TestVerify:
         self, repo: Repository, source: Path
     ):
         snapshot = repo.create_snapshot(source)
-        key = snapshot.entries["dup1.txt"]
+        key = snapshot.entries["dup1.txt"].hash
         damage(repo.path / "objects" / key)
 
         assert repo.verify()[key].paths == ("dup1.txt", "sub/dup2.txt")
@@ -564,16 +596,16 @@ class TestVerify:
         _ = (source / "a.txt").write_text("changed\n", encoding="utf-8")
         new = repo.create_snapshot(source)
         damage(
-            repo.path / "objects" / old.entries["a.txt"]
+            repo.path / "objects" / old.entries["a.txt"].hash
         )  # used only by the old snapshot
 
         assert repo.verify(new) == {}
-        assert old.entries["a.txt"] in repo.verify(old)
+        assert old.entries["a.txt"].hash in repo.verify(old)
 
     @needs_permissions
     def test_unreadable_object(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        path = repo.path / "objects" / snapshot.entries["a.txt"]
+        path = repo.path / "objects" / snapshot.entries["a.txt"].hash
         path.chmod(0)
 
         try:
@@ -581,30 +613,34 @@ class TestVerify:
         finally:
             path.chmod(0o644)
 
-        assert bad[snapshot.entries["a.txt"]].problem == ObjectProblem.UNREADABLE
+        assert bad[snapshot.entries["a.txt"].hash].problem == ObjectProblem.UNREADABLE
 
     def test_object_replaced_by_a_folder_is_unreadable(
         self, repo: Repository, source: Path
     ):
         snapshot = repo.create_snapshot(source)
-        path = repo.path / "objects" / snapshot.entries["a.txt"]
+        path = repo.path / "objects" / snapshot.entries["a.txt"].hash
         path.unlink()
         path.mkdir()
 
         assert (
-            repo.verify()[snapshot.entries["a.txt"]].problem == ObjectProblem.UNREADABLE
+            repo.verify()[snapshot.entries["a.txt"].hash].problem
+            == ObjectProblem.UNREADABLE
         )
 
     def test_empty_object_file_is_damaged(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        key = snapshot.entries["a.txt"]
+        key = snapshot.entries["a.txt"].hash
         _ = (repo.path / "objects" / key).write_bytes(b"")
 
         assert repo.verify()[key].problem == ObjectProblem.DAMAGED
 
     def test_reports_each_problem_separately(self, repo: Repository, source: Path):
         snapshot = repo.create_snapshot(source)
-        damaged, missing = snapshot.entries["a.txt"], snapshot.entries["sub/b.txt"]
+        damaged, missing = (
+            snapshot.entries["a.txt"].hash,
+            snapshot.entries["sub/b.txt"].hash,
+        )
         damage(repo.path / "objects" / damaged)
         (repo.path / "objects" / missing).unlink()
 

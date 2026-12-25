@@ -6,16 +6,17 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.helpers import make_snapshot
+from tests.helpers import entry, make_snapshot
 from timevault.errors import InvalidSnapshotError
 from timevault.snapshot import Snapshot
 
 HASH = "0" * 64
+ENTRY = entry(HASH)
 
 
 class TestCreate:
     def test_id_is_64_lowercase_hex(self):
-        snapshot = Snapshot.create({"a.txt": HASH})
+        snapshot = Snapshot.create({"a.txt": ENTRY})
         assert re.fullmatch(r"[0-9a-f]{64}", snapshot.id)
 
     def test_created_at_is_now_in_utc(self):
@@ -36,16 +37,16 @@ class TestCreate:
         assert len(Snapshot.create({}).entries) == 0
 
     def test_entries_are_a_copy(self):
-        entries = {"a.txt": HASH}
+        entries = {"a.txt": ENTRY}
         snapshot = Snapshot.create(entries)
 
-        entries["b.txt"] = HASH  # changing the caller's dict afterwards...
+        entries["b.txt"] = ENTRY  # changing the caller's dict afterwards...
 
         assert "b.txt" not in snapshot.entries  # ...doesn't change the snapshot
 
     def test_same_entries_at_different_times_get_different_ids(self):
-        first = Snapshot.create({"a.txt": HASH})
-        second = Snapshot.create({"a.txt": HASH})
+        first = Snapshot.create({"a.txt": ENTRY})
+        second = Snapshot.create({"a.txt": ENTRY})
 
         assert first.created_at != second.created_at
         assert first.id != second.id
@@ -58,9 +59,9 @@ class TestImmutable:
             snapshot.message = "changed"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_entries_cannot_be_modified(self):
-        snapshot = Snapshot.create({"a.txt": HASH})
+        snapshot = Snapshot.create({"a.txt": ENTRY})
         with pytest.raises(TypeError):
-            snapshot.entries["b.txt"] = HASH  # pyright: ignore[reportIndexIssue]
+            snapshot.entries["b.txt"] = ENTRY  # pyright: ignore[reportIndexIssue]
 
     def test_is_hashable(self):
         snapshot = make_snapshot()
@@ -74,7 +75,9 @@ class TestData:
         assert snapshot.to_data() == {
             "id": snapshot.id,
             "created_at": snapshot.created_at.isoformat(),
-            "entries": {"a.txt": HASH},
+            "entries": {
+                "a.txt": {"hash": HASH, "size": 0, "mtime_ns": 0, "mode": 0o644}
+            },
             "message": "m",
         }
 
@@ -115,7 +118,9 @@ class TestFromData:
 
     def test_entry_order_does_not_matter(self):
         snapshot = make_snapshot({"a": HASH, "b": "1" * 64, "c": "2" * 64})
-        reordered = dict(reversed(list(snapshot.entries.items())))
+        reordered = {
+            p: e.to_data() for p, e in reversed(list(snapshot.entries.items()))
+        }
 
         data = snapshot.to_data()
         data["entries"] = reordered
@@ -125,15 +130,15 @@ class TestFromData:
     def test_loaded_entries_are_read_only(self):
         loaded = Snapshot.from_data(make_snapshot().to_data())
         with pytest.raises(TypeError):
-            loaded.entries["x"] = HASH  # pyright: ignore[reportIndexIssue]
+            loaded.entries["x"] = ENTRY  # pyright: ignore[reportIndexIssue]
 
     def test_loaded_entries_are_a_copy(self):
-        entries = {"a.txt": HASH}
-        data = make_snapshot(entries).to_data()
+        data = make_snapshot({"a.txt": HASH}).to_data()
+        entries = dict(data["entries"])
         data["entries"] = entries  # keep our own reference to the dict passed in
         loaded = Snapshot.from_data(data)
 
-        entries["x"] = HASH  # changing the data afterwards...
+        entries["x"] = ENTRY.to_data()  # changing the data afterwards...
 
         assert "x" not in loaded.entries  # ...doesn't change the snapshot
 
@@ -159,7 +164,16 @@ class TestFromData:
         snapshot = make_snapshot(entries)
         with pytest.raises(InvalidSnapshotError):
             data = snapshot.to_data()
-            data["entries"] = changed
+            data["entries"] = {p: entry(h).to_data() for p, h in changed.items()}
+            _ = Snapshot.from_data(data)
+
+    @pytest.mark.parametrize("field", ["size", "mtime_ns", "mode"])
+    def test_changed_metadata_rejected(self, field: str):
+        snapshot = make_snapshot({"a": HASH})
+        with pytest.raises(InvalidSnapshotError):
+            data = snapshot.to_data()
+            changed = dataclasses.replace(ENTRY, **{field: 1})
+            data["entries"] = {"a": changed.to_data()}
             _ = Snapshot.from_data(data)
 
     @pytest.mark.parametrize(

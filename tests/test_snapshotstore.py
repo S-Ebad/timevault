@@ -16,9 +16,10 @@ from typing import Self, cast, override
 
 import pytest
 
-from tests.helpers import make_snapshot
+from tests.helpers import entry, make_snapshot
 from timevault import snapshot as snapshot_module
 from timevault.errors import AmbiguousIdError
+from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
 
 
@@ -85,7 +86,18 @@ class TestSaveAndGet:
         loaded = store.get(snapshot.id)
 
         assert loaded is not None
-        assert dict(loaded.entries) == entries
+        assert dict(loaded.entries) == dict(snapshot.entries)
+
+    def test_round_trip_keeps_metadata(self, store: SnapshotStore):
+        # a real-looking mtime (bigger than 32 bits) and non-default permissions
+        meta = entry("1" * 64, size=123, mtime_ns=1_766_534_400_123_456_789, mode=0o755)
+        snapshot = Snapshot.create({"run.sh": meta})
+        store.save(snapshot)
+
+        loaded = store.get(snapshot.id)
+
+        assert loaded is not None
+        assert loaded.entries["run.sh"] == meta
 
     def test_loaded_entries_are_read_only(self, store: SnapshotStore):
         snapshot = make_snapshot()

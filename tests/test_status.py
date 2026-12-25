@@ -1,8 +1,9 @@
-"""Tests for Changes: comparing two {path: hash} maps."""
+"""Tests for Changes: comparing two {path: entry} maps."""
 
+from tests.helpers import entry
 from timevault.status import Change, Changes
 
-A, B, C = "a" * 64, "b" * 64, "c" * 64
+A, B, C = entry("a" * 64), entry("b" * 64), entry("c" * 64)
 
 
 def test_identical_maps_have_no_changes():
@@ -39,6 +40,16 @@ def test_each_kind_of_change():
     assert changes.changed == {"edited"}
     assert changes.removed == {"gone"}
     assert changes
+
+
+def test_new_mtime_alone_is_not_a_change():
+    changes = Changes.between({"x": entry(mtime_ns=1)}, {"x": entry(mtime_ns=2)})
+    assert not changes
+
+
+def test_new_permissions_are_a_change():
+    changes = Changes.between({"x": entry(mode=0o644)}, {"x": entry(mode=0o755)})
+    assert changes.changed == {"x"}
 
 
 def test_moved_file_is_removed_and_added():

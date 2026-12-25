@@ -74,7 +74,7 @@ def object_key(repo_dir: Path, id: str, path: str) -> str:
     (hashing the file ourselves would break wherever its bytes differ, e.g. CRLF)."""
     snapshot = Repository(repo_dir).get_snapshot(id)
     assert snapshot is not None
-    return snapshot.entries[path]
+    return snapshot.entries[path].hash
 
 
 class TestInit:
