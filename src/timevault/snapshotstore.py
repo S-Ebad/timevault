@@ -6,9 +6,12 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from timevault import errors
+from timevault.entry import FileEntryData
 from timevault.snapshot import Snapshot
 
-type RawJoinedRow = tuple[str, str, str | None, str | None, str | None]
+type RawJoinedRow = tuple[
+    str, str, str | None, str | None, str | None, int | None, int | None, int | None
+]
 type RawSnapshotRow = tuple[str, str, str | None]
 
 
@@ -23,9 +26,28 @@ class JoinedRow(NamedTuple):
     created_at: str
     message: str | None
 
-    # keep them nullable for snapshots with empty entries
+    # the entry columns are nullable: a snapshot with no files joins to one row of NULLs
     path: str | None
     hash: str | None
+    size: int | None
+    mtime_ns: int | None
+    mode: int | None
+
+    @property
+    def entry(self) -> tuple[str, FileEntryData] | None:
+        """This row's file, or None for a snapshot with no files (the LEFT JOIN gives NULLs)"""
+        if (
+            self.path is None
+            or self.hash is None
+            or self.size is None
+            or self.mtime_ns is None
+            or self.mode is None
+        ):
+            return None
+
+        return self.path, FileEntryData(
+            hash=self.hash, size=self.size, mtime_ns=self.mtime_ns, mode=self.mode
+        )
 
     @property
     def snapshot(self) -> SnapshotRow:
@@ -69,9 +91,12 @@ class SnapshotStore:
 
             _ = conn.execute("""
             CREATE TABLE IF NOT EXISTS entries (
-                snapshot_id TEXT NOT NULL REFERENCES snapshots (id) ON DELETE CASCADE,
-                path        TEXT NOT NULL,
-                hash        TEXT NOT NULL,
+                snapshot_id TEXT    NOT NULL REFERENCES snapshots (id) ON DELETE CASCADE,
+                path        TEXT    NOT NULL,
+                hash        TEXT    NOT NULL,
+                size        INTEGER NOT NULL,
+                mtime_ns    INTEGER NOT NULL,
+                mode        INTEGER NOT NULL,
                 PRIMARY KEY (snapshot_id, path)
             ) STRICT
             """)
@@ -110,8 +135,18 @@ class SnapshotStore:
                 return  # already saved: the id is a hash of the contents, so it's identical
 
             _ = conn.executemany(
-                "INSERT INTO entries (snapshot_id, path, hash) VALUES (?, ?, ?)",
-                ((snapshot.id, path, hash) for path, hash in snapshot.entries.items()),
+                "INSERT INTO entries (snapshot_id, path, hash, size, mtime_ns, mode) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    (
+                        snapshot.id,
+                        path,
+                        entry.hash,
+                        entry.size,
+                        entry.mtime_ns,
+                        entry.mode,
+                    )
+                    for path, entry in snapshot.entries.items()
+                ),
             )
 
     def _snapshot_with_fetched_entries(
@@ -123,18 +158,26 @@ class SnapshotStore:
         fetch their entries together and call `_snapshot_from_row` for each.
         """
 
-        entries = cast(
-            list[tuple[str, str]],
+        rows = cast(
+            list[tuple[str, str, int, int, int]],
             conn.execute(
-                "SELECT path, hash FROM entries WHERE snapshot_id = ?", (row[0],)
+                "SELECT path, hash, size, mtime_ns, mode FROM entries WHERE snapshot_id = ?",
+                (row.id,),
             ).fetchall(),
         )
-        return self._snapshot_from_row(row, entries)
+
+        return self._snapshot_from_row(
+            row,
+            (
+                (path, FileEntryData(hash=h, size=size, mtime_ns=mtime, mode=mode))
+                for path, h, size, mtime, mode in rows
+            ),
+        )
 
     def _snapshot_from_row(
-        self, row: SnapshotRow, entries: Iterable[tuple[str, str]]
+        self, row: SnapshotRow, entries: Iterable[tuple[str, FileEntryData]]
     ) -> Snapshot:
-        """Turn a `snapshots` row and its `(path, hash)` pairs into a `Snapshot`.
+        """Turn a `snapshots` row and its `(path, entry data)` pairs into a `Snapshot`.
 
         Runs no queries. Raises `InvalidSnapshotError` if the stored id doesn't match
         the snapshot's contents.
@@ -216,7 +259,10 @@ class SnapshotStore:
                     s.created_at,
                     s.message,
                     e.path,
-                    e.hash
+                    e.hash,
+                    e.size,
+                    e.mtime_ns,
+                    e.mode
                 FROM snapshots AS s
                 LEFT JOIN entries AS e ON e.snapshot_id = s.id
                 ORDER BY s.created_at, s.id
@@ -227,11 +273,7 @@ class SnapshotStore:
             for snapshot, group in groupby(rows, key=lambda r: r.snapshot):
                 yield self._snapshot_from_row(
                     snapshot,
-                    (
-                        (r.path, r.hash)
-                        for r in group
-                        if r.path is not None and r.hash is not None
-                    ),
+                    (e for r in group if (e := r.entry) is not None),
                 )
 
     def list_snapshots(self) -> list[Snapshot]:

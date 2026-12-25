@@ -3,9 +3,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Self
 
+from timevault.entry import FileEntry
+
 
 class Change(StrEnum):
-    """How one path differs between an older and a newer `{path: hash}` map."""
+    """How one path differs between an older and a newer `{path: entry}` map."""
 
     ADDED = "added"  # only in the newer one
     CHANGED = "changed"  # in both, with different contents
@@ -19,7 +21,7 @@ class Change(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Changes:
-    """Which paths were added, changed or removed between two `{path: hash}` maps.
+    """Which paths were added, changed or removed between two `{path: entry}` maps.
 
     A moved file shows up as removed at its old path and added at its new one.
     Falsy when nothing differs.
@@ -35,15 +37,20 @@ class Changes:
     new_dirs: frozenset[str] = field(default=frozenset())
 
     @classmethod
-    def between(cls, old: Mapping[str, str], new: Mapping[str, str]) -> Self:
-        """Compare two {path: hash} maps."""
+    def between(
+        cls, old: Mapping[str, FileEntry], new: Mapping[str, FileEntry]
+    ) -> Self:
+        """Compare two {path: entry} maps. A file only counts as changed if its
+        contents or permissions differ (see `FileEntry.same_contents`)."""
         added = new.keys() - old.keys()
         known_dirs = {d for path in old for d in _parent_dirs(path)}
 
         return cls(
             added=frozenset(added),
             removed=frozenset(old.keys() - new.keys()),
-            changed=frozenset(p for p in old.keys() & new.keys() if old[p] != new[p]),
+            changed=frozenset(
+                p for p in old.keys() & new.keys() if not old[p].same_contents(new[p])
+            ),
             new_dirs=frozenset(
                 d for path in added if (d := _outermost_new_dir(path, known_dirs))
             ),

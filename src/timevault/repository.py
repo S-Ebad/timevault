@@ -11,6 +11,7 @@ from typing import Self
 from uuid import uuid4
 
 from timevault import errors
+from timevault.entry import FileEntry
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
@@ -119,8 +120,9 @@ class Repository:
 
     def _files(
         self, directory: Path, unreadable: list[OSError]
-    ) -> Iterator[tuple[str, Path]]:
-        """Yield (relative posix path, source path) for every regular file to back up.
+    ) -> Iterator[tuple[str, Path, os.stat_result]]:
+        """Yield (relative posix path, source path, lstat result) for every regular
+        file to back up.
 
         Skips excluded names, the repository itself, symlinks and special files
         (FIFOs, sockets, devices). Files that can't even be looked at are added to
@@ -149,22 +151,22 @@ class Repository:
                 src = root / name
 
                 try:
-                    is_regular = stat.S_ISREG(src.lstat().st_mode)
+                    st = src.lstat()
                 except OSError as e:
                     unreadable.append(e)
                     continue
 
-                if is_regular:
-                    yield (prefix / name).as_posix(), src
+                if stat.S_ISREG(st.st_mode):
+                    yield (prefix / name).as_posix(), src, st
 
-    def _scan(self, directory: Path) -> dict[str, str]:
-        """{path: hash} of what a backup of `directory` would record, storing nothing."""
-        manifest: dict[str, str] = {}
+    def _scan(self, directory: Path) -> dict[str, FileEntry]:
+        """{path: entry} of what a backup of `directory` would record, storing nothing."""
+        manifest: dict[str, FileEntry] = {}
         unreadable: list[OSError] = []
 
-        for rel, src in self._files(directory, unreadable):
+        for rel, src, st in self._files(directory, unreadable):
             try:
-                manifest[rel] = _digest(src)
+                manifest[rel] = FileEntry.from_stat(_digest(src), st)
             except OSError as e:
                 unreadable.append(e)
 
@@ -181,12 +183,12 @@ class Repository:
         If nothing changed since the latest snapshot, no new snapshot is saved
         (whatever the message) and the latest one is returned instead.
         """
-        manifest: dict[str, str] = {}
+        manifest: dict[str, FileEntry] = {}
         unreadable: list[OSError] = []
 
-        for rel, src in self._files(directory, unreadable):
+        for rel, src, st in self._files(directory, unreadable):
             try:
-                manifest[rel] = self._store(src)
+                manifest[rel] = FileEntry.from_stat(self._store(src), st)
             except OSError as e:
                 unreadable.append(e)
 
@@ -238,7 +240,7 @@ class Repository:
 
         created: set[Path] = set()
 
-        for filename, key in snapshot.entries.items():
+        for filename, entry in snapshot.entries.items():
             rel = PurePosixPath(filename)
 
             # paths like "/etc/hosts" or "../../.bashrc" leave the directory and shouldn't be copied.
@@ -252,7 +254,7 @@ class Repository:
                 new_dest.parent.mkdir(parents=True, exist_ok=True)
                 created.add(new_dest.parent)
 
-            self._restore_object(key, new_dest)
+            self._restore_object(entry.hash, new_dest)
 
     def _restore_object(self, key: str, path: Path) -> None:
         """Copy object `key` to `path`, but only if its contents still match its hash."""
@@ -281,8 +283,8 @@ class Repository:
 
         paths_by_key: defaultdict[str, set[str]] = defaultdict(set)
         for s in snapshots:
-            for path, key in s.entries.items():
-                paths_by_key[key].add(path)
+            for path, entry in s.entries.items():
+                paths_by_key[entry.hash].add(path)
 
         bad: dict[str, BadObject] = {}
         for key in sorted(paths_by_key):
@@ -332,7 +334,7 @@ class Repository:
         Raises `UnreadableFilesError` if any file can't be read.
         """
         base = snapshot if snapshot is not None else self.latest_snapshot()
-        old: Mapping[str, str] = base.entries if base is not None else {}
+        old: Mapping[str, FileEntry] = base.entries if base is not None else {}
 
         return Changes.between(old, self._scan(directory))
 
