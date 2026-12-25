@@ -254,10 +254,13 @@ class Repository:
                 new_dest.parent.mkdir(parents=True, exist_ok=True)
                 created.add(new_dest.parent)
 
-            self._restore_object(entry.hash, new_dest)
+            self._restore_object(entry, new_dest)
 
-    def _restore_object(self, key: str, path: Path) -> None:
-        """Copy object `key` to `path`, but only if its contents still match its hash."""
+    def _restore_object(self, entry: FileEntry, path: Path) -> None:
+        """Copy `entry`'s object to `path` with its mode and mtime, but only if its
+        contents still match its hash."""
+
+        key = entry.hash
         tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
 
         try:
@@ -269,7 +272,11 @@ class Repository:
             if digest != key:
                 raise errors.CorruptObjectError(f"object {key} is corrupted")
 
+            # permission bits only; never restore setuid/setgid/sticky
+            os.chmod(tmp, entry.mode & 0o777)
+            os.utime(tmp, ns=(entry.mtime_ns, entry.mtime_ns))
             _ = tmp.replace(path)
+
         finally:
             tmp.unlink(missing_ok=True)
 
