@@ -26,6 +26,16 @@ needs_permissions = pytest.mark.skipif(
 )
 
 
+skip_on_windows = pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows ignores chmod"
+)
+
+
+def mode(path: Path) -> int:
+    """The permission bits of `path`, e.g. 0o644."""
+    return stat.S_IMODE(path.stat().st_mode)
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -209,7 +219,7 @@ class TestBackup:
         assert second != first
         assert repo.list_snapshots() == [first, second]
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows ignores chmod")
+    @skip_on_windows
     def test_new_permissions_save_a_snapshot(self, repo: Repository, source: Path):
         first = repo.create_snapshot(source)
         (source / "a.txt").chmod(0o755)
@@ -451,6 +461,61 @@ class TestRestore:
         repo.restore(snapshot, tmp_path / "out")
 
         assert read_tree(tmp_path / "out") == read_tree(source)
+
+    def test_keeps_modification_times(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        os.utime(source / "a.txt", ns=(0, 1_000_000_000))  # 1970, so it can't be "now"
+
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+        for path in read_tree(source):
+            original, restored = source / path, tmp_path / "out" / path
+            assert restored.stat().st_mtime_ns == original.stat().st_mtime_ns
+
+    @skip_on_windows
+    def test_keeps_permissions(self, repo: Repository, source: Path, tmp_path: Path):
+        (source / "a.txt").chmod(0o755)
+        (source / "sub/b.txt").chmod(0o600)
+
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+        assert mode(tmp_path / "out/a.txt") == 0o755
+        assert mode(tmp_path / "out/sub/b.txt") == 0o600
+
+    @skip_on_windows
+    def test_read_only_file(self, repo: Repository, source: Path, tmp_path: Path):
+        # the mode must be set after the contents are written, or the write fails
+        (source / "a.txt").chmod(0o444)
+
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+        assert (tmp_path / "out/a.txt").read_text(encoding="utf-8") == "hello\n"
+        assert mode(tmp_path / "out/a.txt") == 0o444
+
+    @skip_on_windows
+    def test_duplicates_keep_their_own_permissions(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        # same contents, so one shared object, but the metadata belongs to each path
+        (source / "dup1.txt").chmod(0o644)
+        (source / "sub/dup2.txt").chmod(0o755)
+
+        repo.restore(repo.create_snapshot(source), tmp_path / "out")
+
+        assert mode(tmp_path / "out/dup1.txt") == 0o644
+        assert mode(tmp_path / "out/sub/dup2.txt") == 0o755
+
+    @skip_on_windows
+    def test_setuid_setgid_and_sticky_are_not_restored(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        key = repo.create_snapshot(source).entries["a.txt"].hash
+        snapshot = Snapshot.create({"a.txt": entry(key, mode=0o7755)})
+
+        repo.restore(snapshot, tmp_path / "out")
+
+        assert mode(tmp_path / "out/a.txt") == 0o755
 
     def test_older_snapshot(self, repo: Repository, source: Path, tmp_path: Path):
         first = repo.create_snapshot(source)
