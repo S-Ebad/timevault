@@ -5,6 +5,7 @@ installed command uses, so error handling is covered too.
 """
 
 import io
+import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -156,6 +157,22 @@ class TestBackup:
 
         assert result.code == 1
         assert "No repository" in result.err
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or os.geteuid() == 0,
+        reason="needs a non-root POSIX user to make folders unreadable",
+    )
+    def test_unreadable_folder_fails(self, cli: Cli, repo_dir: Path, source: Path):
+        (source / "sub").chmod(0)
+        try:
+            result = cli("backup", source, "-r", repo_dir)
+        finally:
+            (source / "sub").chmod(0o755)
+
+        assert result.code == 1
+        assert "couldn't read 1 path(s)" in result.err
+        assert str(source / "sub") in result.err
+        assert cli("list", "-r", repo_dir).code == 1  # "No snapshots"
 
 
 class TestList:

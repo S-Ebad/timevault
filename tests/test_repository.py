@@ -331,6 +331,38 @@ class TestBackup:
         assert len(caught.value.exceptions) == 2
         assert repo.list_snapshots() == []  # no partial snapshot
 
+    @needs_permissions
+    def test_unreadable_folder_is_reported(self, repo: Repository, source: Path):
+        # before, the walk skipped it silently and its files were just missing
+        (source / "sub").chmod(0)
+
+        try:
+            with pytest.raises(errors.UnreadableFilesError) as caught:
+                _ = repo.create_snapshot(source)
+        finally:
+            (source / "sub").chmod(0o755)  # so pytest can delete tmp_path
+
+        [error] = caught.value.exceptions
+        assert isinstance(error, PermissionError)
+        filename: object = error.filename  # pyright: ignore[reportAny]
+        assert filename == str(source / "sub")
+        assert repo.list_snapshots() == []  # no partial snapshot
+
+    @needs_permissions
+    def test_excluded_unreadable_folder_is_not_reported(
+        self, repo: Repository, source: Path
+    ):
+        # excluded folders are never opened, so they can't fail
+        repo.exclude("sub")
+        (source / "sub").chmod(0)
+
+        try:
+            snapshot = repo.create_snapshot(source)
+        finally:
+            (source / "sub").chmod(0o755)
+
+        assert not any(p.startswith("sub/") for p in snapshot.entries)
+
 
 class TestExclude:
     def test_excludes_a_folder(self, repo: Repository, source: Path):
@@ -438,6 +470,15 @@ class TestStatus:
                 _ = repo.status(source)
         finally:
             (source / "a.txt").chmod(0o644)
+
+    @needs_permissions
+    def test_unreadable_folder_raises(self, repo: Repository, source: Path):
+        (source / "sub").chmod(0)
+        try:
+            with pytest.raises(errors.UnreadableFilesError):
+                _ = repo.status(source)
+        finally:
+            (source / "sub").chmod(0o755)
 
     def test_backup_saves_nothing_when_status_is_clean(
         self, repo: Repository, source: Path
