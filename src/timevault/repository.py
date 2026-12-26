@@ -108,8 +108,8 @@ class Repository:
         file to back up.
 
         Skips excluded names, the repository itself, symlinks and special files
-        (FIFOs, sockets, devices). Files that can't even be looked at are added to
-        `unreadable` instead. Raises if `directory` is missing or not a folder; being
+        (FIFOs, sockets, devices). Files and folders that can't be read are added to
+        `unreadable` instead, so the caller can refuse to save an incomplete snapshot. Raises if `directory` is missing or not a folder; being
         a generator, it only checks once the loop starts.
         """
 
@@ -121,7 +121,7 @@ class Repository:
 
         directory = directory.resolve()
 
-        for root, dirs, files in directory.walk():
+        for root, dirs, files in directory.walk(on_error=unreadable.append):
             dirs[:] = [
                 d for d in dirs if d not in self._exclude and root / d != self._path
             ]
