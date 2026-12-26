@@ -10,13 +10,8 @@ import pytest
 
 from tests.helpers import entry, read_tree
 from timevault import errors
-from timevault.repository import (
-    BadObject,
-    MiB,
-    ObjectProblem,
-    Repository,
-    copy_and_hash,
-)
+from timevault.badobject import BadObject, ObjectProblem
+from timevault.repository import MiB, Repository, copy_and_hash
 from timevault.snapshot import Snapshot
 
 # chmod can't make a file unreadable for root, and Windows ignores it

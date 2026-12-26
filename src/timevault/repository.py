@@ -4,13 +4,12 @@ import re
 import stat
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
 
 from timevault import errors
+from timevault.badobject import BadObject, ObjectProblem
 from timevault.entry import FileEntry
 from timevault.fs import fsync_dir, fsync_file
 from timevault.snapshot import Snapshot
@@ -22,22 +21,6 @@ _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
 _VERSION_FILE = "VERSION"
 _FORMAT_VERSION = 1
-
-
-class ObjectProblem(StrEnum):
-    """What `Repository.verify` found wrong with an object."""
-
-    MISSING = "missing"  # no object file with that hash
-    DAMAGED = "damaged"  # the contents no longer match the hash
-    UNREADABLE = "unreadable"  # it exists but couldn't be read (permissions, I/O error)
-
-
-@dataclass(frozen=True, slots=True)
-class BadObject:
-    """One object that failed `verify`, and the snapshot paths that use it."""
-
-    problem: ObjectProblem
-    paths: tuple[str, ...]
 
 
 def copy_and_hash(src: Path, dst: Path) -> str:
