@@ -276,6 +276,91 @@ class TestStatus:
         assert "doesn't exist" in result.err
 
 
+class TestDiff:
+    def test_each_kind_of_change(self, cli: Cli, repo_dir: Path, source: Path):
+        old = cli.backup(source, repo_dir)
+        _ = (source / "a.txt").write_text("edited\n", encoding="utf-8")
+        _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+        (source / "empty.txt").unlink()
+        new = cli.backup(source, repo_dir)
+
+        result = cli("diff", old, new, "-r", repo_dir)
+
+        assert result.code == 0
+        assert result.out.splitlines() == [
+            "~ a.txt",
+            "- empty.txt",
+            "+ new.txt",
+            "1 added, 1 changed, 1 removed",
+        ]
+
+    def test_reversed_order_swaps_added_and_removed(
+        self, cli: Cli, repo_dir: Path, source: Path
+    ):
+        old = cli.backup(source, repo_dir)
+        _ = (source / "new.txt").write_text("new\n", encoding="utf-8")
+        new = cli.backup(source, repo_dir)
+
+        assert cli("diff", new, old, "-r", repo_dir).out.splitlines() == [
+            "- new.txt",
+            "1 removed",
+        ]
+
+    def test_same_snapshot_has_no_changes(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir)
+        result = cli("diff", id, id, "-r", repo_dir)
+
+        assert result.code == 0
+        assert result.out == "No changes\n"
+
+    def test_new_folder_lists_every_file(self, cli: Cli, repo_dir: Path, source: Path):
+        # unlike status, diff doesn't collapse new folders into "+ new/"
+        old = cli.backup(source, repo_dir)
+        (source / "new").mkdir()
+        _ = (source / "new" / "x.txt").write_text("x", encoding="utf-8")
+        _ = (source / "new" / "y.txt").write_text("y", encoding="utf-8")
+        new = cli.backup(source, repo_dir)
+
+        assert cli("diff", old, new, "-r", repo_dir).out.splitlines() == [
+            "+ new/x.txt",
+            "+ new/y.txt",
+            "2 added",
+        ]
+
+    def test_latest(self, cli: Cli, repo_dir: Path, source: Path):
+        old = cli.backup(source, repo_dir)
+        _ = (source / "a.txt").write_text("edited\n", encoding="utf-8")
+        _ = cli.backup(source, repo_dir)
+
+        assert cli("diff", old, "latest", "-r", repo_dir).out.splitlines() == [
+            "~ a.txt",
+            "1 changed",
+        ]
+        assert cli("diff", "latest", old, "-r", repo_dir).out.splitlines() == [
+            "~ a.txt",
+            "1 changed",
+        ]
+
+    def test_unknown_id(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir)
+        result = cli("diff", id, "deadbeef", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshot with id: deadbeef" in result.err
+
+    def test_latest_of_empty_repo(self, cli: Cli, repo_dir: Path):
+        result = cli("diff", "latest", "latest", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshots" in result.err
+
+    def test_invalid_id_rejected_by_parser(self, cli: Cli, repo_dir: Path):
+        result = cli("diff", "XYZ", "latest", "-r", repo_dir)
+
+        assert result.code != 0
+        assert "8-64 lowercase hex" in result.out + result.err
+
+
 class TestRestore:
     def test_by_id(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
         id = cli.backup(source, repo_dir)
@@ -320,11 +405,14 @@ class TestRestore:
         assert result.code == 1
         assert "No snapshot with id: deadbeef" in result.err
 
-    def test_invalid_id(self, cli: Cli, repo_dir: Path, tmp_path: Path):
+    def test_invalid_id_rejected_by_parser(
+        self, cli: Cli, repo_dir: Path, tmp_path: Path
+    ):
         result = cli("restore", "XYZ", tmp_path / "out", "-r", repo_dir)
 
-        assert result.code == 1
-        assert "Invalid snapshot id" in result.err
+        assert result.code != 0
+        assert "8-64 lowercase hex" in result.out + result.err
+        assert not (tmp_path / "out").exists()
 
     def test_into_a_file(self, cli: Cli, repo_dir: Path, source: Path, tmp_path: Path):
         id = cli.backup(source, repo_dir)
@@ -388,6 +476,19 @@ class TestVerify:
 
         assert result.code == 0
         assert f"Verified snapshot {id}" in result.out
+
+    def test_latest(self, cli: Cli, repo_dir: Path, source: Path):
+        id = cli.backup(source, repo_dir)
+        result = cli("verify", "latest", "-r", repo_dir)
+
+        assert result.code == 0
+        assert f"Verified snapshot {id}" in result.out
+
+    def test_latest_of_empty_repo(self, cli: Cli, repo_dir: Path):
+        result = cli("verify", "latest", "-r", repo_dir)
+
+        assert result.code == 1
+        assert "No snapshots" in result.err
 
     def test_missing_object(self, cli: Cli, repo_dir: Path, source: Path):
         id = cli.backup(source, repo_dir)
