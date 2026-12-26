@@ -149,6 +149,21 @@ def status(
 
 
 @app.command
+def diff(
+    old: SnapshotRef, new: SnapshotRef, /, *, repo_dir: RepoPath = DEFAULT_REPO
+) -> None:
+    """Show which files changed between snapshots OLD and NEW (an id or 'latest')."""
+    repo = Repository(repo_dir)
+
+    snapshot_a = _resolve_ref_or_exit(repo, old)
+    snapshot_b = _resolve_ref_or_exit(repo, new)
+
+    changes = Changes.between(snapshot_a.entries, snapshot_b.entries)
+
+    _print_changes(changes, collapse_new_dirs=False)
+
+
+@app.command
 def restore(
     ref: SnapshotRef, dest: Path, /, *, repo_dir: RepoPath = DEFAULT_REPO
 ) -> None:
