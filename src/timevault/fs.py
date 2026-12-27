@@ -1,5 +1,39 @@
+import ctypes
 import os
+import sys
+from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+
+def _syncfs(folder: Path) -> None:
+    """Flush the filesystem holding `folder` (Linux only; Python has no `os.syncfs`)"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = os.open(folder, os.O_RDONLY)
+
+    try:
+        if libc.syncfs(fd) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(folder))
+
+    finally:
+        os.close(fd)
+
+
+def sync_files(folder: Path, files: Collection[Path]) -> None:
+    """Force the contents of `files`, all inside `folder`, to disk."""
+
+    if not files:
+        return
+
+    if sys.platform == "linux":
+        _syncfs(folder)
+        return
+
+    # fallback, fsync_file each one
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for _ in pool.map(fsync_file, files):
+            pass
 
 
 def fsync_file(path: Path) -> None:

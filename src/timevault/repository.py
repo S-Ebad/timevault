@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -13,7 +14,7 @@ from uuid import uuid4
 from timevault import errors
 from timevault.badobject import BadObject, ObjectProblem
 from timevault.entry import FileEntry
-from timevault.fs import fsync_dir, fsync_file
+from timevault.fs import fsync_dir, fsync_file, sync_files
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
 from timevault.status import Changes
@@ -219,10 +220,17 @@ class Repository:
             path: e for path, e in self._reusable(latest).items() if e.hash in stored
         }
 
-        manifest: dict[str, FileEntry] = self._scan(directory, self._store, known)
+        pending: dict[str, Path] = {}
 
-        # make all new object names durable before a snapshot refers to them
-        fsync_dir(self._objects)
+        try:
+            manifest = self._scan(
+                directory, partial(self._store, pending=pending), known
+            )
+            self._publish(pending)
+
+        finally:
+            for tmp in pending.values():
+                tmp.unlink(missing_ok=True)  # only still there if something failed
 
         if latest is not None and not Changes.between(latest.entries, manifest):
             return BackupResult(latest, saved=False)
@@ -232,19 +240,36 @@ class Repository:
 
         return BackupResult(snapshot, saved=True)
 
-    def _store(self, src: Path) -> str:
+    def _publish(self, pending: Mapping[str, Path]) -> None:
+        """Move the `pending` objects into `objects/`, once their contents are on disk.
+
+        The order matters: later backups trust whatever is in objects/, so a file
+        must never appear there before a crash can no longer damage it."""
+
+        sync_files(self._temp, pending.values())
+
+        for key, tmp in pending.items():
+            _ = tmp.replace(self._objects / key)
+
+        # make all new object names durable before a snapshot refers to them
+        fsync_dir(self._objects)
+
+    def _store(self, src: Path, pending: dict[str, Path]) -> str:
         """Copy src into the object store and return its content hash"""
-        dst = self._temp / uuid4().hex
+        tmp = self._temp / uuid4().hex
 
         try:
-            key = copy_and_hash(src, dst)
-            target = self._objects / key
-            if not target.exists():
-                fsync_file(dst)
-                _ = dst.replace(target)
+            key = copy_and_hash(src, tmp)
 
-        finally:
-            dst.unlink(missing_ok=True)
+            if key not in pending and not (self._objects / key).exists():
+                pending[key] = tmp
+
+            else:
+                tmp.unlink()
+
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
         return key
 
