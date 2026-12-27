@@ -3,7 +3,7 @@ import os
 import re
 import stat
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Self
@@ -149,14 +149,17 @@ class Repository:
                 if stat.S_ISREG(st.st_mode):
                     yield (prefix / name).as_posix(), src, st
 
-    def _scan(self, directory: Path) -> dict[str, FileEntry]:
-        """{path: entry} of what a backup of `directory` would record, storing nothing."""
+    def _scan(
+        self, directory: Path, hash_file: Callable[[Path], str]
+    ) -> dict[str, FileEntry]:
+        """{path: entry} for every file in `directory`, hashed with `hash_file`."""
+
         manifest: dict[str, FileEntry] = {}
         unreadable: list[OSError] = []
 
         for rel, src, st in self._files(directory, unreadable):
             try:
-                manifest[rel] = FileEntry.from_stat(_digest(src), st)
+                manifest[rel] = FileEntry.from_stat(hash_file(src), st)
             except OSError as e:
                 unreadable.append(e)
 
@@ -170,24 +173,13 @@ class Repository:
     def backup(self, directory: Path, message: str | None = None) -> BackupResult:
         """Back up `directory`. If nothing changed since the latest snapshot, none is
         saved and the result holds the latest one, with `saved=False`."""
-        manifest: dict[str, FileEntry] = {}
-        unreadable: list[OSError] = []
+        latest = self.latest_snapshot()
 
-        for rel, src, st in self._files(directory, unreadable):
-            try:
-                manifest[rel] = FileEntry.from_stat(self._store(src), st)
-            except OSError as e:
-                unreadable.append(e)
-
-        if unreadable:
-            raise errors.UnreadableFilesError(
-                f"couldn't read {len(unreadable)} path(s)", unreadable
-            )
+        manifest: dict[str, FileEntry] = self._scan(directory, self._store)
 
         # make all new object names durable before a snapshot refers to them
         fsync_dir(self._objects)
 
-        latest = self.latest_snapshot()
         if latest is not None and not Changes.between(latest.entries, manifest):
             return BackupResult(latest, saved=False)
 
@@ -330,7 +322,8 @@ class Repository:
         base = snapshot if snapshot is not None else self.latest_snapshot()
         old: Mapping[str, FileEntry] = base.entries if base is not None else {}
 
-        return Changes.between(old, self._scan(directory))
+        manifest = self._scan(directory, _digest)
+        return Changes.between(old, manifest)
 
     def exclude(self, *names: str) -> None:
         """Exclude any file or directory with these exact names, at any depth (e.g. ".git")"""
