@@ -19,6 +19,10 @@ class TestCreate:
         snapshot = Snapshot.create({"a.txt": ENTRY})
         assert re.fullmatch(r"[0-9a-f]{64}", snapshot.id)
 
+    def test_created_at_can_be_given(self):
+        when = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+        assert Snapshot.create({}, created_at=when).created_at == when
+
     def test_created_at_is_now_in_utc(self):
         before = datetime.now(UTC)
         snapshot = Snapshot.create({})

@@ -4,7 +4,10 @@ import hashlib
 import os
 import stat
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,6 +36,20 @@ def mode(path: Path) -> int:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def edit_keeping_mtime(path: Path) -> None:
+    """Change a file's contents but not its size or mtime, like an edit that lands
+    within the same timestamp tick."""
+    st = path.stat()
+    _ = path.write_bytes(path.read_bytes().swapcase())
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def age(path: Path) -> None:
+    """Set a file's mtime to an hour ago, so its size and mtime are trusted."""
+    hour_ago = time.time_ns() - 3600 * 1_000_000_000
+    os.utime(path, ns=(hour_ago, hour_ago))
 
 
 def damage(path: Path) -> None:
@@ -367,6 +384,61 @@ class TestBackup:
             (source / "sub").chmod(0o755)
 
         assert not any(p.startswith("sub/") for p in snapshot.entries)
+
+
+class TestUnchangedFiles:
+    """Files whose size and mtime match the snapshot aren't read again, unless they
+    were modified too close to that backup for the mtime to be trusted."""
+
+    def test_old_file_is_not_read_again(self, repo: Repository, source: Path):
+        age(source / "a.txt")
+        _ = repo.backup(source)
+        edit_keeping_mtime(source / "a.txt")
+
+        # the edit goes unnoticed, which shows that neither of them read the file
+        assert not repo.status(source)
+        assert not repo.backup(source).saved
+
+    def test_recently_modified_file_is_read_again(self, repo: Repository, source: Path):
+        os.utime(source / "a.txt")
+        _ = repo.backup(source)
+        edit_keeping_mtime(source / "a.txt")
+
+        assert repo.status(source).changed == {"a.txt"}
+        result = repo.backup(source)
+        assert result.saved
+        assert result.snapshot.entries["a.txt"].hash == sha256(b"HELLO\n")
+
+    def test_new_mtime_is_read_again(self, repo: Repository, source: Path):
+        age(source / "a.txt")
+        _ = repo.backup(source)
+        _ = (source / "a.txt").write_bytes(b"HELLO\n")  # same size
+
+        assert repo.status(source).changed == {"a.txt"}
+        assert repo.backup(source).saved
+
+    def test_missing_object_is_stored_again(self, repo: Repository, source: Path):
+        age(source / "a.txt")
+        key = repo.backup(source).snapshot.entries["a.txt"].hash
+        (repo.path / "objects" / key).unlink()
+
+        assert not repo.backup(source).saved
+        assert repo.verify() == {}
+
+    def test_snapshot_is_dated_before_its_files_are_read(
+        self, repo: Repository, source: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        # a date from the end of a long backup would make files edited during it look old
+        walked: list[datetime] = []
+        walk = Path.walk
+
+        def spy(self: Path, *args: Any, **kwargs: Any):  # pyright: ignore[reportExplicitAny, reportAny]
+            walked.append(datetime.now(UTC))
+            return walk(self, *args, **kwargs)  # pyright: ignore[reportAny]
+
+        monkeypatch.setattr(Path, "walk", spy)
+
+        assert repo.backup(source).snapshot.created_at <= walked[0]
 
 
 class TestExclude:
