@@ -37,3 +37,11 @@ class FileEntry:
     def same_contents(self, other: "FileEntry") -> bool:
         """Same bytes and permissions. A different mtime alone isn't a change."""
         return (self.hash, self.mode) == (other.hash, other.mode)
+
+    def unchanged_since(self, st: os.stat_result) -> bool:
+        """Whether a file with `lstat` result `st` still has this size and mtime.
+
+        That only means the same contents if the file wasn't modified too close to the
+        backup that recorded this entry: see `Repository._reusable`.
+        """
+        return (self.size, self.mtime_ns) == (st.st_size, st.st_mtime_ns)

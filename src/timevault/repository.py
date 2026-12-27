@@ -5,7 +5,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -23,6 +23,11 @@ _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
 _VERSION_FILE = "VERSION"
 _FORMAT_VERSION = 1
+
+# A file modified this close to the start of a backup is read again next time. It has to
+# be longer than one tick of the file timestamps (up to 10 ms on Linux). It doesn't fully
+# cover FAT, which can round to 2 seconds.
+_MTIME_MARGIN = timedelta(seconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,17 +155,47 @@ class Repository:
                 if stat.S_ISREG(st.st_mode):
                     yield (prefix / name).as_posix(), src, st
 
+    @staticmethod
+    def _reusable(snapshot: Snapshot | None) -> dict[str, FileEntry]:
+        """The entries of `snapshot` whose hash can be reused if size and mtime match.
+
+        Leaves out files modified just before or during that backup. File timestamps
+        are coarse, so such a file could have been edited again right after it was read
+        and still have the same mtime. git does the same ("racy git").
+        """
+        if snapshot is None:
+            return {}
+
+        cutoff = snapshot.created_at - _MTIME_MARGIN
+        cutoff_ns = int(cutoff.timestamp() * 1_000_000_000)
+
+        return {p: e for p, e in snapshot.entries.items() if e.mtime_ns < cutoff_ns}
+
     def _scan(
-        self, directory: Path, hash_file: Callable[[Path], str]
+        self,
+        directory: Path,
+        hash_file: Callable[[Path], str],
+        known: Mapping[str, FileEntry],
     ) -> dict[str, FileEntry]:
-        """{path: entry} for every file in `directory`, hashed with `hash_file`."""
+        """{path: entry} for every file in `directory`.
+
+        Files whose size and mtime match their entry in `known` reuse its hash; the
+        rest go through `hash_file`.
+        """
 
         manifest: dict[str, FileEntry] = {}
         unreadable: list[OSError] = []
 
         for rel, src, st in self._files(directory, unreadable):
+            prev = known.get(rel)
+
             try:
-                manifest[rel] = FileEntry.from_stat(hash_file(src), st)
+                if prev is not None and prev.unchanged_since(st):
+                    key = prev.hash
+                else:
+                    key = hash_file(src)
+
+                manifest[rel] = FileEntry.from_stat(key, st)
             except OSError as e:
                 unreadable.append(e)
 
@@ -174,10 +209,17 @@ class Repository:
     def backup(self, directory: Path, message: str | None = None) -> BackupResult:
         """Back up `directory`. If nothing changed since the latest snapshot, none is
         saved and the result holds the latest one, with `saved=False`."""
+        # taken before any file is read: `_reusable` relies on it
         started_at = datetime.now(UTC)
         latest = self.latest_snapshot()
 
-        manifest: dict[str, FileEntry] = self._scan(directory, self._store)
+        # only reuse a hash if its object is still there, so a missing one is stored again
+        stored = set(os.listdir(self._objects))
+        known = {
+            path: e for path, e in self._reusable(latest).items() if e.hash in stored
+        }
+
+        manifest: dict[str, FileEntry] = self._scan(directory, self._store, known)
 
         # make all new object names durable before a snapshot refers to them
         fsync_dir(self._objects)
@@ -324,7 +366,7 @@ class Repository:
         base = snapshot if snapshot is not None else self.latest_snapshot()
         old: Mapping[str, FileEntry] = base.entries if base is not None else {}
 
-        manifest = self._scan(directory, _digest)
+        manifest = self._scan(directory, _digest, self._reusable(base))
         return Changes.between(old, manifest)
 
     def exclude(self, *names: str) -> None:
