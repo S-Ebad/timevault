@@ -3,7 +3,7 @@ import os
 import re
 import stat
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -336,7 +336,9 @@ class Repository:
 
         An empty dict means every object checked out.
         """
-        snapshots = [snapshot] if snapshot is not None else self.list_snapshots()
+        snapshots: Iterable[Snapshot] = (
+            (snapshot,) if snapshot is not None else self.iter_snapshots()
+        )
 
         paths_by_key: defaultdict[str, set[str]] = defaultdict(set)
         for s in snapshots:
@@ -380,6 +382,9 @@ class Repository:
         Returns Snapshot or None if there are no snapshots"""
 
         return self._snapshot_store.latest()
+
+    def iter_snapshots(self) -> Generator[Snapshot]:
+        return self._snapshot_store.iter_snapshots()
 
     def list_snapshots(self) -> list[Snapshot]:
         return self._snapshot_store.list_snapshots()

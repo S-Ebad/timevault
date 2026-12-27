@@ -248,8 +248,6 @@ class SnapshotStore:
         snapshot's entries are held in memory at a time. The connection stays open
         until the loop finishes or the generator is closed. If you stop early, wrap the
         generator in `contextlib.closing` to close the connection right away.
-
-        Nothing calls it yet: `Repository` still uses `list_snapshots`.
         """
 
         with self._connect() as conn:
