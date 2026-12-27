@@ -28,11 +28,18 @@ class Snapshot:
 
     @classmethod
     def create(
-        cls, entries: Mapping[str, FileEntry], message: str | None = None
+        cls,
+        entries: Mapping[str, FileEntry],
+        message: str | None = None,
+        *,
+        created_at: datetime | None = None,
     ) -> Self:
-        """Make a new snapshot, stamped with the current time and its computed id."""
+        """Make a new snapshot with its computed id, stamped with `created_at`
+        (default: the current time)."""
 
-        created_at = datetime.now(UTC)
+        if created_at is None:
+            created_at = datetime.now(UTC)
+
         entries = MappingProxyType(dict(entries))  # read-only copy
 
         return cls(

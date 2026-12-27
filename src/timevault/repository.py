@@ -5,6 +5,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -173,6 +174,7 @@ class Repository:
     def backup(self, directory: Path, message: str | None = None) -> BackupResult:
         """Back up `directory`. If nothing changed since the latest snapshot, none is
         saved and the result holds the latest one, with `saved=False`."""
+        started_at = datetime.now(UTC)
         latest = self.latest_snapshot()
 
         manifest: dict[str, FileEntry] = self._scan(directory, self._store)
@@ -183,7 +185,7 @@ class Repository:
         if latest is not None and not Changes.between(latest.entries, manifest):
             return BackupResult(latest, saved=False)
 
-        snapshot = Snapshot.create(manifest, message=message)
+        snapshot = Snapshot.create(manifest, message=message, created_at=started_at)
         self._snapshot_store.save(snapshot)
 
         return BackupResult(snapshot, saved=True)
