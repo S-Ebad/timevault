@@ -30,6 +30,10 @@ _FORMAT_VERSION = 1
 # cover FAT, which can round to 2 seconds.
 _MTIME_MARGIN = timedelta(seconds=1)
 
+# Shared by every call, because allocating 1 MiB per file is slow. This means
+# copy_and_hash must be single-threaded
+_copy_buffer = memoryview(bytearray(MiB))
+
 
 @dataclass(frozen=True, slots=True)
 class BackupResult:
@@ -46,13 +50,11 @@ def copy_and_hash(src: Path, dst: Path) -> str:
     """
 
     h = hashlib.sha256()
-    buf = bytearray(MiB)
-    view = memoryview(buf)
 
     with src.open("rb") as src_file, dst.open("wb") as dst_file:
         # re use 1MiB buffer rather than allocating a new 1MiB bytes object
-        while n := src_file.readinto(buf):
-            chunk = view[:n]
+        while n := src_file.readinto(_copy_buffer):
+            chunk = _copy_buffer[:n]
 
             _ = dst_file.write(chunk)
             h.update(chunk)
