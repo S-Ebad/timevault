@@ -60,11 +60,11 @@ def backup(
     repo = Repository(repo_dir)
     repo.exclude(*exclude)
 
-    previous = repo.latest_snapshot()
-    snapshot = repo.create_snapshot(src, message=message)
+    backup_result = repo.backup(src, message=message)
+    snapshot = backup_result.snapshot
 
-    if previous is not None and snapshot.id == previous.id:
-        print(f"No changes since snapshot {snapshot.id[:8]}, nothing saved")
+    if not backup_result.saved:
+        print(f"No changes since latest snapshot {snapshot.id[:8]}, nothing saved")
     else:
         print(f"Created snapshot {snapshot.id[:8]}")
 

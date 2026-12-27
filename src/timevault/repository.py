@@ -4,6 +4,7 @@ import re
 import stat
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Self
 from uuid import uuid4
@@ -21,6 +22,12 @@ _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 
 _VERSION_FILE = "VERSION"
 _FORMAT_VERSION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class BackupResult:
+    snapshot: Snapshot  # the new one, or the latest if nothing changed
+    saved: bool  # False: nothing changed, so no new snapshot was saved
 
 
 def copy_and_hash(src: Path, dst: Path) -> str:
@@ -160,12 +167,9 @@ class Repository:
 
         return manifest
 
-    def create_snapshot(self, directory: Path, message: str | None = None) -> Snapshot:
-        """Back up `directory` and return its snapshot.
-
-        If nothing changed since the latest snapshot, no new snapshot is saved
-        (whatever the message) and the latest one is returned instead.
-        """
+    def backup(self, directory: Path, message: str | None = None) -> BackupResult:
+        """Back up `directory`. If nothing changed since the latest snapshot, none is
+        saved and the result holds the latest one, with `saved=False`."""
         manifest: dict[str, FileEntry] = {}
         unreadable: list[OSError] = []
 
@@ -185,12 +189,12 @@ class Repository:
 
         latest = self.latest_snapshot()
         if latest is not None and not Changes.between(latest.entries, manifest):
-            return latest
+            return BackupResult(latest, saved=False)
 
         snapshot = Snapshot.create(manifest, message=message)
         self._snapshot_store.save(snapshot)
 
-        return snapshot
+        return BackupResult(snapshot, saved=True)
 
     def _store(self, src: Path) -> str:
         """Copy src into the object store and return its content hash"""

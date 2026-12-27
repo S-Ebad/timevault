@@ -131,7 +131,7 @@ class TestBackup:
         result = cli("backup", source, "-r", repo_dir, "-m", "again")
 
         assert result.code == 0
-        assert result.out == f"No changes since snapshot {id}, nothing saved\n"
+        assert result.out == f"No changes since latest snapshot {id}, nothing saved\n"
         assert len(cli("list", "-r", repo_dir).out.splitlines()) == 1
 
     def test_message(self, cli: Cli, repo_dir: Path, source: Path):
