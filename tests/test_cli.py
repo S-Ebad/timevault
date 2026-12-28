@@ -202,7 +202,7 @@ class TestList:
         with closing(sqlite3.connect(repo_dir / "index.db")) as db, db:
             _ = db.execute("UPDATE snapshots SET message = 'edited'")
 
-        result = cli("list", "-r", repo_dir)
+        result = cli("verify", "-r", repo_dir)
 
         assert result.code == 1
         assert f"Snapshot {id} doesn't match its contents" in result.err

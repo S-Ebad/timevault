@@ -72,15 +72,14 @@ def backup(
 @app.command(name="list")
 def list_snapshots(*, repo_dir: RepoPath = DEFAULT_REPO) -> None:
     repo = Repository(repo_dir)
+    snapshot_summaries = repo.summaries()
 
-    found = False
-    for snapshot in repo.iter_snapshots():
-        found = True
-        print(snapshot)
-
-    if not found:
+    if not snapshot_summaries:
         print("No snapshots", file=sys.stderr)
         sys.exit(1)
+
+    for summary in snapshot_summaries:
+        print(summary)
 
 
 @app.command

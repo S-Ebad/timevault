@@ -7,6 +7,7 @@ from typing import Self, TypedDict, override
 
 from timevault import errors
 from timevault.entry import FileEntry, FileEntryData
+from timevault.summary import SnapshotSummary
 
 
 class SnapshotData(TypedDict):
@@ -96,11 +97,10 @@ class Snapshot:
 
     @override
     def __str__(self) -> str:
-        when = self.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
-        count = len(self.entries)
-        noun = "file" if count == 1 else "files"
-
-        return f"{self.id[:8]}  {when}  {count:>5} {noun:<5}  {self.message or '(no message)'}"
+        # formatting now lives in SnapshotSummary
+        return str(
+            SnapshotSummary(self.id, self.created_at, self.message, len(self.entries))
+        )
 
     @override
     def __repr__(self):

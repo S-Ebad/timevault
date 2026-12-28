@@ -1,6 +1,7 @@
 import sqlite3
 from collections.abc import Generator, Iterable
 from contextlib import closing
+from datetime import datetime
 from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple, cast
@@ -8,6 +9,7 @@ from typing import NamedTuple, cast
 from timevault import errors
 from timevault.entry import FileEntryData
 from timevault.snapshot import Snapshot
+from timevault.summary import SnapshotSummary
 
 type RawJoinedRow = tuple[
     str, str, str | None, str | None, str | None, int | None, int | None, int | None
@@ -271,6 +273,34 @@ class SnapshotStore:
                 if row is None
                 else self._snapshot_with_fetched_entries(conn, SnapshotRow(*row))
             )
+
+    def summaries(self) -> list[SnapshotSummary]:
+        """Return a summary of every snapshot, oldest first like `iter_snapshots`.
+
+        Counts each snapshot's files without reading them, so it stays fast with many snapshots
+        """
+
+        with self._connect() as conn:
+            rows = cast(
+                list[tuple[str, str, str | None, int]],
+                conn.execute("""
+                    SELECT
+                        s.id,
+                        s.created_at,
+                        s.message,
+                        (
+                            SELECT COUNT(*) FROM snapshot_entries AS se
+                            WHERE se.snapshot_num = s.num
+                        )
+                    FROM snapshots AS s
+                    ORDER BY s.created_at, s.id
+                """).fetchall(),
+            )
+
+            return [
+                SnapshotSummary(id, datetime.fromisoformat(created_at), message, count)
+                for id, created_at, message, count in rows
+            ]
 
     def iter_snapshots(self) -> Generator[Snapshot]:
         """Yield the snapshots with their entries, oldest first, from a single query.

@@ -18,6 +18,7 @@ from timevault.fs import fsync_dir, fsync_file, sync_files
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
 from timevault.status import Changes
+from timevault.summary import SnapshotSummary
 
 MiB = 1024 * 1024
 _ID_PATTERN = re.compile(r"[0-9a-f]{8,64}")
@@ -388,6 +389,10 @@ class Repository:
 
     def list_snapshots(self) -> list[Snapshot]:
         return self._snapshot_store.list_snapshots()
+
+    def summaries(self) -> list[SnapshotSummary]:
+        """Every snapshot's id, date, message, and file count, oldest first."""
+        return self._snapshot_store.summaries()
 
     def status(self, directory: Path, snapshot: Snapshot | None = None) -> Changes:
         """What changed in `directory` since `snapshot` (default: the latest).
