@@ -575,6 +575,18 @@ class TestRestore:
 
         assert read_tree(tmp_path / "out") == read_tree(source)
 
+    def test_file_ending_in_ctrl_z(
+        self, repo: Repository, source: Path, tmp_path: Path
+    ):
+        """Windows used to drop the last byte of the stored copy."""
+        _ = (source / "ctrl-z.bin").write_bytes(b"data\x1a")
+
+        snapshot = repo.backup(source).snapshot
+        assert repo.verify() == {}
+
+        repo.restore(snapshot, tmp_path / "out")
+        assert (tmp_path / "out/ctrl-z.bin").read_bytes() == b"data\x1a"
+
     def test_keeps_modification_times(
         self, repo: Repository, source: Path, tmp_path: Path
     ):
