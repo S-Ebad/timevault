@@ -14,6 +14,39 @@ type RawJoinedRow = tuple[
 ]
 type RawSnapshotRow = tuple[str, str, str | None]
 
+_SCHEMA_VERSION = 2
+_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS snapshots (
+        num        INTEGER PRIMARY KEY,
+        id         TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        message    TEXT
+    ) STRICT
+    """,
+    # one row per version of a file, shared by every snapshot that has it
+    """
+    CREATE TABLE IF NOT EXISTS entries (
+        num      INTEGER PRIMARY KEY,
+        path     TEXT    NOT NULL,
+        hash     TEXT    NOT NULL,
+        size     INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        mode     INTEGER NOT NULL,
+        UNIQUE (path, hash, size, mtime_ns, mode)
+    ) STRICT
+    """,
+    # which entries each snapshot has
+    """
+    CREATE TABLE IF NOT EXISTS snapshot_entries (
+        snapshot_num INTEGER NOT NULL REFERENCES snapshots (num) ON DELETE CASCADE,
+        entry_num    INTEGER NOT NULL REFERENCES entries (num),
+        PRIMARY KEY (snapshot_num, entry_num)
+    ) STRICT, WITHOUT ROWID
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots (created_at, id)",
+)
+
 
 class SnapshotRow(NamedTuple):
     id: str
@@ -71,43 +104,25 @@ class SnapshotStore:
     _db_path: Path
 
     def __init__(self, root: Path) -> None:
-        """Open `root/index.db`, creating its tables and indexes if they don't exist yet."""
+        """Open `root/index.db`, creating its tables and indexes if they don't exist yet.
+
+        Raises `UnsupportedDatabaseError` if another version of timevault made it
+        with a different layout.
+        """
 
         self._db_path = root / "index.db"
 
         with self._connect() as conn, conn:
-            version: int = cast(int, conn.execute("PRAGMA user_version").fetchone()[0])
+            version = cast(int, conn.execute("PRAGMA user_version").fetchone()[0])
 
-            if version == 0:
-                _ = conn.execute("PRAGMA user_version = 1")
+            # 0: a new empty database
+            if version not in (0, _SCHEMA_VERSION):
+                raise errors.UnsupportedDatabaseError(version, _SCHEMA_VERSION)
 
-            _ = conn.execute("""
-            CREATE TABLE IF NOT EXISTS snapshots (
-                id         TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL,
-                message    TEXT
-            ) STRICT
-            """)
+            for stmt in _SCHEMA:
+                _ = conn.execute(stmt)
 
-            _ = conn.execute("""
-            CREATE TABLE IF NOT EXISTS entries (
-                snapshot_id TEXT    NOT NULL REFERENCES snapshots (id) ON DELETE CASCADE,
-                path        TEXT    NOT NULL,
-                hash        TEXT    NOT NULL,
-                size        INTEGER NOT NULL,
-                mtime_ns    INTEGER NOT NULL,
-                mode        INTEGER NOT NULL,
-                PRIMARY KEY (snapshot_id, path)
-            ) STRICT
-            """)
-
-            _ = conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots (created_at, id)"
-            )
-
-            _ = conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_entries_hash ON entries (hash)"
-            )
+            _ = conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     def _connect(self) -> closing[sqlite3.Connection]:
         """Open a new connection to the database with foreign keys enforced."""
@@ -134,19 +149,29 @@ class SnapshotStore:
             if cursor.rowcount == 0:
                 return  # already saved: the id is a hash of the contents, so it's identical
 
+            snapshot_num = cursor.lastrowid
+            rows = [
+                (path, e.hash, e.size, e.mtime_ns, e.mode)
+                for path, e in snapshot.entries.items()
+            ]
+
+            # only adds the entries that no earlier snapshot has
             _ = conn.executemany(
-                "INSERT INTO entries (snapshot_id, path, hash, size, mtime_ns, mode) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    (
-                        snapshot.id,
-                        path,
-                        entry.hash,
-                        entry.size,
-                        entry.mtime_ns,
-                        entry.mode,
-                    )
-                    for path, entry in snapshot.entries.items()
-                ),
+                """
+                INSERT INTO entries (path, hash, size, mtime_ns, mode)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (path, hash, size, mtime_ns, mode) DO NOTHING
+                """,
+                rows,
+            )
+
+            _ = conn.executemany(
+                """
+                INSERT INTO snapshot_entries (snapshot_num, entry_num)
+                SELECT ?, num FROM entries
+                WHERE path = ? AND hash = ? AND size = ? AND mtime_ns = ? AND mode = ?
+                """,
+                ((snapshot_num, *row) for row in rows),
             )
 
     def _snapshot_with_fetched_entries(
@@ -161,7 +186,13 @@ class SnapshotStore:
         rows = cast(
             list[tuple[str, str, int, int, int]],
             conn.execute(
-                "SELECT path, hash, size, mtime_ns, mode FROM entries WHERE snapshot_id = ?",
+                """
+                SELECT e.path, e.hash, e.size, e.mtime_ns, e.mode
+                FROM snapshots AS s
+                JOIN snapshot_entries AS se ON se.snapshot_num = s.num
+                JOIN entries AS e ON e.num = se.entry_num
+                WHERE s.id = ?
+                """,
                 (row.id,),
             ).fetchall(),
         )
@@ -262,7 +293,8 @@ class SnapshotStore:
                     e.mtime_ns,
                     e.mode
                 FROM snapshots AS s
-                LEFT JOIN entries AS e ON e.snapshot_id = s.id
+                LEFT JOIN snapshot_entries AS se ON se.snapshot_num = s.num
+                LEFT JOIN entries AS e ON e.num = se.entry_num
                 ORDER BY s.created_at, s.id
             """)
 

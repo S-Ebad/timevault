@@ -18,7 +18,7 @@ import pytest
 
 from tests.helpers import entry, make_snapshot
 from timevault import snapshot as snapshot_module
-from timevault.errors import AmbiguousIdError
+from timevault.errors import AmbiguousIdError, UnsupportedDatabaseError
 from timevault.snapshot import Snapshot
 from timevault.snapshotstore import SnapshotStore
 
@@ -211,17 +211,21 @@ class TestSchema:
         _ = SnapshotStore(tmp_path)
         assert db_path.is_file()
 
-    def test_creates_both_tables(self, db: sqlite3.Connection):
+    def test_creates_every_table(self, db: sqlite3.Connection):
         rows = cast(
             list[tuple[str]],
             db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall(),
         )
-        assert {name for (name,) in rows} >= {"snapshots", "entries"}
+        assert {name for (name,) in rows} >= {
+            "snapshots",
+            "entries",
+            "snapshot_entries",
+        }
 
     def test_sets_schema_version(self, db: sqlite3.Connection):
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
 
     def test_tables_reject_values_of_the_wrong_type(self, db: sqlite3.Connection):
         # STRICT tables: TEXT columns don't silently accept a BLOB
@@ -238,7 +242,22 @@ class TestSchema:
 
         assert reopened.list_snapshots() == [snapshot]
         with closing(sqlite3.connect(db_path)) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+            assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+
+    @pytest.mark.parametrize("version", [1, 3])
+    def test_refuses_another_schema_version(
+        self, tmp_path: Path, db_path: Path, version: int
+    ):
+        with closing(sqlite3.connect(db_path)) as conn:
+            _ = conn.execute(f"PRAGMA user_version = {version}")
+
+        with pytest.raises(UnsupportedDatabaseError) as caught:
+            _ = SnapshotStore(tmp_path)
+
+        assert caught.value.version == version
+        with closing(sqlite3.connect(db_path)) as conn:  # left as it was
+            assert conn.execute("PRAGMA user_version").fetchone() == (version,)
+            assert count_rows(conn, "sqlite_master") == 0
 
 
 class TestSave:
@@ -249,6 +268,28 @@ class TestSave:
 
         assert count_rows(db, "snapshots") == 1
         assert count_rows(db, "entries") == 2
+        assert count_rows(db, "snapshot_entries") == 2
+
+    def test_snapshots_share_the_entries_that_did_not_change(
+        self, store: SnapshotStore, db: sqlite3.Connection
+    ):
+        first = make_snapshot({"a.txt": "1" * 64, "b.txt": "2" * 64})
+        second = make_snapshot({"a.txt": "1" * 64, "b.txt": "3" * 64})
+        store.save(first)
+        store.save(second)
+
+        assert count_rows(db, "entries") == 3  # a.txt once, b.txt twice
+        assert count_rows(db, "snapshot_entries") == 4
+        assert store.list_snapshots() == [first, second]
+
+    def test_same_contents_at_two_paths_are_two_entries(
+        self, store: SnapshotStore, db: sqlite3.Connection
+    ):
+        snapshot = make_snapshot({"a.txt": "1" * 64, "copy.txt": "1" * 64})
+        store.save(snapshot)
+
+        assert count_rows(db, "entries") == 2
+        assert store.latest() == snapshot
 
     def test_empty_snapshot_stores_no_entry_rows(
         self, store: SnapshotStore, db: sqlite3.Connection
@@ -261,10 +302,10 @@ class TestSave:
     def test_failed_save_leaves_no_rows(
         self, store: SnapshotStore, db: sqlite3.Connection
     ):
-        # make the entries insert fail after the snapshot row is already written
+        # fail at the last step, after the snapshot and entry rows are already written
         with db:
             _ = db.execute("""
-                CREATE TRIGGER fail_entries BEFORE INSERT ON entries
+                CREATE TRIGGER fail_entries BEFORE INSERT ON snapshot_entries
                 BEGIN SELECT RAISE(ABORT, 'simulated failure'); END
             """)
 
@@ -273,6 +314,7 @@ class TestSave:
 
         assert count_rows(db, "snapshots") == 0
         assert count_rows(db, "entries") == 0
+        assert count_rows(db, "snapshot_entries") == 0
         assert store.list_snapshots() == []
 
 

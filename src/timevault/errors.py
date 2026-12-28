@@ -120,3 +120,18 @@ class SourceNotADirectoryError(TimevaultError, NotADirectoryError):
 
 class CorruptObjectError(TimevaultError, Exception):
     """An object in the repository is missing or its contents don't match its hash."""
+
+
+class UnsupportedDatabaseError(TimevaultError):
+    """The repository's index.db uses a layout this version of timevault can't read"""
+
+    version: int
+    supported: int
+
+    def __init__(self, version: int, supported: int) -> None:
+        super().__init__(
+            f"Unsupported database version {version} (this timevault needs {supported}): create a new repository"
+        )
+
+        self.version = version
+        self.supported = supported
