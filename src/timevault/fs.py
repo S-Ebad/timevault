@@ -5,8 +5,12 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Windows opens files in text mode by default, which can drop a trailing 0x1A byte.
+# Other systems have no O_BINARY.
+_O_BINARY: int = getattr(os, "O_BINARY", 0)
 
-def _syncfs(folder: Path) -> None:
+
+def _syncfs_linux(folder: Path) -> None:
     """Flush the filesystem holding `folder` (Linux only; Python has no `os.syncfs`)"""
     libc = ctypes.CDLL(None, use_errno=True)
     fd = os.open(folder, os.O_RDONLY)
@@ -27,7 +31,7 @@ def sync_files(folder: Path, files: Collection[Path]) -> None:
         return
 
     if sys.platform == "linux":
-        _syncfs(folder)
+        _syncfs_linux(folder)
         return
 
     # fallback, fsync_file each one
@@ -38,7 +42,7 @@ def sync_files(folder: Path, files: Collection[Path]) -> None:
 
 def fsync_file(path: Path) -> None:
     """Force a file's contents to disk."""
-    fd = os.open(path, os.O_RDWR)  # Windows needs write access to flush
+    fd = os.open(path, os.O_RDWR | _O_BINARY)  # Windows needs write access to flush
 
     try:
         os.fsync(fd)
